@@ -18,6 +18,13 @@ public actor KitOutbox {
 
     /// Writes the comment (and picture) to disk, then tries to send everything waiting.
     public func enqueue(_ comment: KitComment, jpeg: Data?) async {
+        guard save(comment, jpeg: jpeg) else { return }
+        await flush()
+    }
+
+    /// Writes the comment (and picture) to disk without sending. False when it could not be written.
+    @discardableResult
+    public func save(_ comment: KitComment, jpeg: Data?) -> Bool {
         let dir = folder.appending(path: comment.id)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -26,9 +33,9 @@ public actor KitOutbox {
             try JSONEncoder().encode(comment).write(to: dir.appending(path: "comment.json"), options: .atomic)
         } catch {
             log.error("Could not queue a comment: \(error.localizedDescription, privacy: .public)")
-            return
+            return false
         }
-        await flush()
+        return true
     }
 
     /// Everything not yet sent, oldest first.
