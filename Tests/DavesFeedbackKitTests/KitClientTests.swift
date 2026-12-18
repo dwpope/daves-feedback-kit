@@ -6,7 +6,7 @@ import Testing
 struct KitClientTests {
     static func comment(id: String = UUID().uuidString.lowercased(), at seconds: Double = 0) -> KitComment {
         KitComment(id: id, siteId: "site1", buildId: "b1", appBuild: "124", text: "Too small",
-                   pin: KitComment.Pin(x: 0.25, y: 0.5), device: KitComment.Device(model: "iPhone16,2", os: "iOS 19.0"),
+                   pin: KitComment.Pin(x: 0.25, y: 0.5), device: KitComment.Device(model: "iPhone16,2", os: "19.0"),
                    createdAt: "2026-12-18T10:00:\(String(format: "%02d", Int(seconds)))Z")
     }
 
@@ -31,7 +31,7 @@ struct KitClientTests {
         #expect((json["pin"] as? [String: Double]) == ["x": 0.25, "y": 0.5])
         #expect(json["element"] is NSNull)
         #expect(json["askText"] is NSNull)
-        #expect((json["device"] as? [String: String]) == ["model": "iPhone16,2", "os": "iOS 19.0"])
+        #expect((json["device"] as? [String: String]) == ["model": "iPhone16,2", "os": "19.0"])
         #expect(json["id"] == nil)
     }
 

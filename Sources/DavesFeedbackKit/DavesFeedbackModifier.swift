@@ -210,8 +210,9 @@ final class KitController {
             .keyWindow
     }
 
+    /// Exactly as Dave's Feedback's `DeviceInfo` sends it (bare iOS version), so app and site comments read alike.
     private static var device: KitComment.Device {
-        KitComment.Device(model: modelIdentifier, os: "iOS \(UIDevice.current.systemVersion)")
+        KitComment.Device(model: modelIdentifier, os: UIDevice.current.systemVersion)
     }
 
     private static var modelIdentifier: String {
