@@ -106,7 +106,7 @@ struct KitClientTests {
         #expect(net.seen[0].headers["Authorization"] == "Bearer p")
     }
 
-    @Test func fetchCardFallsBackToCurrentBuildAndIsNilWithNoCard() async throws {
+    @Test func fetchCardFallsBackToCurrentBuildAndIsNilWithNeitherCardNorBuild() async throws {
         let net = StubNetwork()
         net.queue(
             .status(200, #"{"siteId":"s1","card":{"note":"n","asks":[],"updatedAt":"t"},"latest":null,"currentBuildId":"b1"}"#),
@@ -116,5 +116,17 @@ struct KitClientTests {
         #expect(card.latestBuildId == "b1")
         #expect(card.latestAppBuild == nil)
         #expect(try await client.fetchCard(siteId: "s1") == nil)
+    }
+
+    @Test func fetchCardWithNoCardButABuildGivesANoteLessCard() async throws {
+        let net = StubNetwork()
+        net.queue(
+            .status(200, #"{"siteId":"s1","card":null,"latest":{"buildId":"b2","appBuild":"125","madeAt":"m","expiresAt":"e"},"currentBuildId":"b1"}"#),
+            .status(200, #"{"siteId":"s1","card":null,"latest":null,"currentBuildId":"b1"}"#))
+        let client = KitClient(session: net.session, pass: { "p" })
+        #expect(try await client.fetchCard(siteId: "s1")
+            == SharedCard(note: "", asks: [], updatedAt: "", latestAppBuild: "125", latestBuildId: "b2", siteId: "s1"))
+        #expect(try await client.fetchCard(siteId: "s1")
+            == SharedCard(note: "", asks: [], updatedAt: "", latestAppBuild: nil, latestBuildId: "b1", siteId: "s1"))
     }
 }

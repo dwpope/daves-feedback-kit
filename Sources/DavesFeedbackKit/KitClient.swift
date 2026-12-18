@@ -82,15 +82,19 @@ public struct KitClient: Sendable {
         let currentBuildId: String?
     }
 
-    /// The card Dave wrote for this app, or nil when he has not written one.
+    /// The card Dave wrote for this app. With no card but a build, a note-less card, so the app can still comment.
+    /// Nil only when there is neither a card nor any build.
     public func fetchCard(siteId: String) async throws -> SharedCard? {
         let data = try await perform("GET", "api/apps/\(siteId)/card")
         guard let answer = try? JSONDecoder().decode(CardAnswer.self, from: data) else { throw KitError.server(status: 200) }
-        guard let card = answer.card else { return nil }
+        let buildId = answer.latest?.buildId ?? answer.currentBuildId
+        guard let card = answer.card else {
+            guard buildId != nil else { return nil }
+            return SharedCard(note: "", asks: [], updatedAt: "", latestAppBuild: answer.latest?.appBuild,
+                              latestBuildId: buildId, siteId: answer.siteId)
+        }
         return SharedCard(note: card.note, asks: card.asks, updatedAt: card.updatedAt,
-                          latestAppBuild: answer.latest?.appBuild,
-                          latestBuildId: answer.latest?.buildId ?? answer.currentBuildId,
-                          siteId: answer.siteId)
+                          latestAppBuild: answer.latest?.appBuild, latestBuildId: buildId, siteId: answer.siteId)
     }
 
     /// 201 (new), 200 (already there) and 200 `{deleted:true}` (the guest deleted it meanwhile) all mean it is done.
