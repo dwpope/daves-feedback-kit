@@ -10,6 +10,8 @@ enum SendOutcome: Sendable {
     case needsJoin
     /// No build to file the comment under.
     case noBuild
+    /// It could not be written to the phone. The box stays open.
+    case notSaved
 }
 
 /// The comment box: the picture to pin on, the words, Send and Cancel. The words stay put until it is sent.
@@ -20,7 +22,7 @@ struct CommentSheet: View {
     let send: (_ text: String, _ pin: KitComment.Pin?, _ includePicture: Bool) async -> SendOutcome
     let cancel: () -> Void
 
-    private enum Note { case none, needsJoin, cantYet }
+    private enum Note { case none, needsJoin, cantYet, notSaved }
 
     @State private var text = ""
     @State private var pin: KitComment.Pin?
@@ -40,6 +42,7 @@ struct CommentSheet: View {
                     case .none: EmptyView()
                     case .needsJoin: joinPrompt
                     case .cantYet: Text(KitWords.cantCommentYet).foregroundStyle(.secondary)
+                    case .notSaved: Text(KitWords.couldntSave).foregroundStyle(.secondary)
                     }
                     TextField(KitWords.textPlaceholder, text: $text, axis: .vertical)
                         .lineLimit(3...8)
@@ -124,6 +127,7 @@ struct CommentSheet: View {
         case .sent: break  // the box is closing
         case .needsJoin: note = .needsJoin
         case .noBuild: note = .cantYet
+        case .notSaved: note = .notSaved
         }
     }
 

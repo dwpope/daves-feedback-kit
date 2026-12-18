@@ -3,18 +3,18 @@ import Foundation
 /// Decides whether a three-finger tap, shake or VoiceOver action opens the comment box.
 /// Ignored while one of the kit's sheets is up (so the box is never in its own picture and never opens twice),
 /// and within a second of the last trigger it took.
-public struct CaptureGuard: Sendable {
-    public static let wait: TimeInterval = 1
+struct CaptureGuard: Sendable {
+    static let wait: TimeInterval = 1
 
     private var sheetUp = false
     private var lastTaken: Date?
 
-    public init() {}
+    init() {}
 
-    public var isSheetUp: Bool { sheetUp }
+    var isSheetUp: Bool { sheetUp }
 
     /// True means capture now. Taking a trigger counts the comment box as up until `sheetClosed()`.
-    public mutating func take(at now: Date) -> Bool {
+    mutating func take(at now: Date) -> Bool {
         if sheetUp { return false }
         if let lastTaken, now.timeIntervalSince(lastTaken) < Self.wait { return false }
         lastTaken = now
@@ -23,8 +23,8 @@ public struct CaptureGuard: Sendable {
     }
 
     /// Another kit sheet (the welcome card) is up.
-    public mutating func sheetOpened() { sheetUp = true }
-    public mutating func sheetClosed() { sheetUp = false }
+    mutating func sheetOpened() { sheetUp = true }
+    mutating func sheetClosed() { sheetUp = false }
 }
 
 #if canImport(UIKit)
@@ -36,7 +36,7 @@ enum CaptureWindow {
     /// The longest side of the picture, in pixels. Keeps it well under the service's 3 MB.
     static let longestSide: CGFloat = 2000
     /// R13: the service takes only JPEG.
-    static let quality: CGFloat = 0.8
+    nonisolated static let quality: CGFloat = 0.8
 
     static func capture(_ window: UIWindow) -> UIImage? {
         let bounds = window.bounds
@@ -50,7 +50,7 @@ enum CaptureWindow {
         }
     }
 
-    static func jpeg(_ image: UIImage) -> Data? {
+    nonisolated static func jpeg(_ image: UIImage) -> Data? {
         image.jpegData(compressionQuality: quality)
     }
 }

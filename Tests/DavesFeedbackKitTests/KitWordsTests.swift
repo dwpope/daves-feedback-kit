@@ -8,6 +8,7 @@ struct KitWordsTests {
         #expect(KitWords.cancel == "Cancel")
         #expect(KitWords.includePicture == "Include picture")
         #expect(KitWords.cantCommentYet == "I can't take comments on this app yet.")
+        #expect(KitWords.couldntSave == "I couldn't save that. Please try again.")
         #expect(KitWords.textPlaceholder == "What's on your mind?")
         #expect(KitWords.pinHint == "Tap the picture to point at something.")
         #expect(KitWords.pinLabel == "Your pin")

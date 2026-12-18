@@ -44,8 +44,6 @@ final class KitController {
     private var guardian = CaptureGuard()
     private var started = false
     private weak var window: UIWindow?
-    /// The kit shows one sheet at a time (the guard sees to it).
-    private var watcher: DismissWatcher?
     /// Asked to take first responder again after a kit sheet closes, so shake keeps working.
     var reclaimFocus: (() -> Void)?
 
@@ -96,12 +94,10 @@ final class KitController {
         // With the comment box already up, the card waits for the next launch (it isn't marked seen).
         guard let window, !guardian.isSheetUp else { return }
         guardian.sheetOpened()
-        var host: UIViewController?
-        let card = WelcomeCard(welcome: welcome) { [weak self] in
-            host?.dismiss(animated: true) { self?.sheetClosed() }
-        }
-        let hosting = UIHostingController(rootView: card)
-        host = hosting
+        let link = SheetLink()
+        let card = WelcomeCard(welcome: welcome) { link.controller?.dismiss(animated: true) }
+        let hosting = KitSheetController(rootView: card) { [weak self] in self?.sheetClosed() }
+        link.controller = hosting
         if let sheet = hosting.sheetPresentationController {
             sheet.detents = [.medium(), .large()]
             sheet.prefersGrabberVisible = true
@@ -119,7 +115,7 @@ final class KitController {
         guard guardian.take(at: Date()) else { return }
         // The picture is taken before anything of the kit's is on screen.
         guard let image = CaptureWindow.capture(window) else { guardian.sheetClosed(); return }
-        var host: UIViewController?
+        let link = SheetLink()
         let store = store
         let box = CommentSheet(
             image: image,
@@ -127,15 +123,15 @@ final class KitController {
             send: { [weak self] text, pin, includePicture in
                 guard let self else { return .noBuild }
                 let outcome = await self.send(text: text, pin: pin, image: includePicture ? image : nil)
-                if case .sent = outcome { host?.dismiss(animated: true) { self.sheetClosed() } }
+                if case .sent = outcome { link.controller?.dismiss(animated: true) }
                 return outcome
             },
-            cancel: { [weak self] in host?.dismiss(animated: true) { self?.sheetClosed() } }
+            cancel: { link.controller?.dismiss(animated: true) }
         )
-        let hosting = UIHostingController(rootView: box)
+        let hosting = KitSheetController(rootView: box) { [weak self] in self?.sheetClosed() }
         // Only Cancel closes it, so a stray swipe never loses the words.
         hosting.isModalInPresentation = true
-        host = hosting
+        link.controller = hosting
         present(hosting, in: window)
     }
 
@@ -157,10 +153,13 @@ final class KitController {
             id: UUID().uuidString.lowercased(), siteId: siteId, buildId: buildId, appBuild: Self.installedBuild,
             text: text.trimmingCharacters(in: .whitespacesAndNewlines), pin: pin, device: Self.device,
             createdAt: Self.timestamp(Date()))
-        let jpeg = image.flatMap(CaptureWindow.jpeg)
+        let jpeg: Data? = if let image { await Task.detached { CaptureWindow.jpeg(image) }.value } else { nil }
         let outbox = outbox
-        // On disk first; the box closes; sending carries on behind it.
-        if await !outbox.save(comment, jpeg: jpeg) { log.error("A comment could not be saved") }
+        // On disk first; the box closes; sending carries on behind it. Not saved: the box stays, words and all.
+        guard await outbox.save(comment, jpeg: jpeg) else {
+            log.error("A comment could not be saved")
+            return .notSaved
+        }
         Task.detached(priority: .utility) { await outbox.flush() }
         return .sent
     }
@@ -184,6 +183,7 @@ final class KitController {
 
     // MARK: Presenting
 
+    /// Safe to call more than once.
     private func sheetClosed() {
         guardian.sheetClosed()
         reclaimFocus?()
@@ -196,8 +196,6 @@ final class KitController {
         var top = window.rootViewController
         while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
         guard let top else { sheetClosed(); return false }
-        watcher = DismissWatcher { [weak self] in self?.sheetClosed() }
-        controller.presentationController?.delegate = watcher
         top.present(controller, animated: true)
         guard controller.presentingViewController != nil else { sheetClosed(); return false }
         return true
@@ -236,11 +234,32 @@ final class KitController {
     }
 }
 
-/// Tells the kit when a sheet was swiped away (a programmatic dismiss has its own completion).
-private final class DismissWatcher: NSObject, UIAdaptivePresentationControllerDelegate {
-    let closed: () -> Void
-    init(closed: @escaping () -> Void) { self.closed = closed }
-    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { closed() }
+/// Lets a sheet's buttons reach the controller showing it without holding it (no retain cycle).
+@MainActor
+private final class SheetLink {
+    weak var controller: UIViewController?
+}
+
+/// A kit sheet that tells the kit when it has gone, however it went: its own buttons, a swipe, or the app
+/// dismissing the sheet underneath it in code. Nothing is ever presented over a kit sheet, so going off
+/// screen means gone.
+private final class KitSheetController<Content: View>: UIHostingController<Content> {
+    private var gone: (() -> Void)?
+
+    init(rootView: Content, gone: @escaping () -> Void) {
+        self.gone = gone
+        super.init(rootView: rootView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        guard presentedViewController == nil, let gone else { return }
+        self.gone = nil
+        gone()
+    }
 }
 
 // MARK: The hidden anchor
@@ -324,10 +343,16 @@ final class KitAnchorController: UIViewController, UIGestureRecognizerDelegate {
 
     override var canBecomeFirstResponder: Bool { true }
 
-    /// Only while no keyboard is up, so it never takes focus from the app's text fields.
+    /// Only while no keyboard is up and nothing else is first responder (a hardware keyboard shows no
+    /// keyboard), so it never takes focus from the app.
     private func claimFocus() {
-        guard !keyboardUp, view.window != nil, presentedViewController == nil else { return }
+        guard !keyboardUp, let window = view.window, presentedViewController == nil, !isFirstResponder,
+              !Self.holdsFirstResponder(window) else { return }
         becomeFirstResponder()
+    }
+
+    private static func holdsFirstResponder(_ view: UIView) -> Bool {
+        view.isFirstResponder || view.subviews.contains(where: holdsFirstResponder)
     }
 
     override func motionEnded(_ motion: UIEvent.EventSubtype, with event: UIEvent?) {
