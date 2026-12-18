@@ -7,7 +7,7 @@ import os
 public extension View {
     /// Lets guests comment from anywhere in the app (three-finger tap, shake, or VoiceOver's "Comment" action),
     /// and shows Dave's card on the first launch of a build or after the card changes.
-    /// `siteId` is the app's slug in Dave's Feedback. Nothing here waits on the network.
+    /// `siteId` is the site's id that `daves-feedback app add` prints (not a slug). Nothing here waits on the network.
     func davesFeedback(app siteId: String) -> some View {
         modifier(DavesFeedbackModifier(siteId: siteId))
     }

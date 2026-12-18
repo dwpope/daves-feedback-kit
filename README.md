@@ -14,11 +14,11 @@ Run `daves-feedback app add` for the project. It prints a checklist and a site i
 
 ## Setup steps
 
-The `app add` checklist prints these three:
+The `app add` checklist also lists these three setup steps:
 
 1. Add this package to the app (Up to Next Major from 1.0.0).
 2. In Keychain Sharing, add the group `com.dwpope.shared`, listed after the app's own group.
-3. Add a URL type `dfb-<slug>`, where `<slug>` is the app's slug from `app add`.
+3. Add a URL type with the URL scheme `app add` prints (it starts with `dfb-`).
 
 ## Releasing a kit version
 
