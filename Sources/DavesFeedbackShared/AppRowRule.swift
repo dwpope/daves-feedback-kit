@@ -5,14 +5,8 @@ public enum AppRowState: Equatable, Sendable { case get, open, update, resting }
 /// What the button on an app's row should say.
 public func appRowState(installed: InstalledRecord?, latestAppBuild: String?, latestExpiresAt: Date?, now: Date) -> AppRowState {
     let expired = latestExpiresAt.map { $0 <= now } ?? false
-    if expired {
-        guard let installed else { return .resting }
-        if let latestAppBuild {
-            if compareBuilds(installed.appBuild, latestAppBuild) == .orderedSame { return .resting }
-        } else {
-            return .resting
-        }
-    }
+    // Nothing current to get or update to, whatever is installed.
+    if expired { return .resting }
     guard let installed else { return .get }
     guard let latestAppBuild else { return .open }
     return compareBuilds(installed.appBuild, latestAppBuild) == .orderedAscending ? .update : .open

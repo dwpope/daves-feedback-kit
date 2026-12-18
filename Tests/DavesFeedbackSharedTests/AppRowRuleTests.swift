@@ -32,8 +32,8 @@ struct AppRowRuleTests {
     @Test func expiredExactlyNowIsResting() {
         #expect(appRowState(installed: nil, latestAppBuild: "10", latestExpiresAt: now, now: now) == .resting)
     }
-    @Test func expiredButOlderInstalledCanStillUpdate() {
-        #expect(appRowState(installed: record("8"), latestAppBuild: "10", latestExpiresAt: past, now: now) == .update)
+    @Test func expiredWithOlderInstalledIsResting() {
+        #expect(appRowState(installed: record("8"), latestAppBuild: "10", latestExpiresAt: past, now: now) == .resting)
     }
     @Test func noLatestMeansOpenWhenInstalled() {
         #expect(appRowState(installed: record("3"), latestAppBuild: nil, latestExpiresAt: nil, now: now) == .open)
