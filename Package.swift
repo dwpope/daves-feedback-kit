@@ -12,6 +12,7 @@ let package = Package(
         .target(name: "DavesFeedbackShared"),
         .target(name: "DavesFeedbackKit", dependencies: ["DavesFeedbackShared"]),
         .testTarget(name: "DavesFeedbackSharedTests", dependencies: ["DavesFeedbackShared"]),
+        .testTarget(name: "DavesFeedbackKitTests", dependencies: ["DavesFeedbackKit", "DavesFeedbackShared"]),
     ],
     swiftLanguageModes: [.v6]
 )
