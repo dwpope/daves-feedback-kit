@@ -51,6 +51,7 @@ struct WelcomeCard: View {
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
             .controlSize(.large)
+            .tint(KitScreen.blue)
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 24)

@@ -46,6 +46,22 @@ struct KitOutboxTests {
         #expect(queued(dir).isEmpty)
     }
 
+    @Test func aQueuedCommentWithAKindThisVersionDoesNotKnowIsSentAsAComment() async throws {
+        let net = StubNetwork()
+        let dir = folder()
+        let item = dir.appending(path: "new1")
+        try FileManager.default.createDirectory(at: item, withIntermediateDirectories: true)
+        let json = #"{"id":"new1","siteId":"site1","buildId":"b1","appBuild":"124","text":"Hmm","pin":null,"device":{"model":"iPhone16,2","os":"19.0"},"createdAt":"2026-12-18T10:00:00Z","kind":"question"}"#
+        try Data(json.utf8).write(to: item.appending(path: "comment.json"))
+        net.queue(.status(201, "{}"))
+        await outbox(net, folder: dir).flush()
+        let r = try #require(net.seen.first)
+        #expect(r.path == "/api/comments/new1")
+        let body = try #require(JSONSerialization.jsonObject(with: r.body) as? [String: Any])
+        #expect(body["kind"] as? String == "comment")
+        #expect(queued(dir).isEmpty)
+    }
+
     @Test func aNetworkErrorKeepsTheCommentAndTheNextFlushSendsIt() async {
         let net = StubNetwork()
         let dir = folder()

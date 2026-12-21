@@ -26,5 +26,19 @@ struct KitScreenStateTests {
         s.sending = true; #expect(!s.canSend && !s.canClose)
     }
 
+    @Test func afterASendTheScreenStaysOffSoASecondTapSendsNothing() {
+        var s = KitScreenState(); s.choose(.comment); s.text = "Hi"; s.sending = true
+        s.sendFinished(.sent)
+        #expect(s.sending && !s.canSend && !s.canClose)
+    }
+
+    @Test func aSendThatDidNotGoLetsTheGuestTryAgain() {
+        for outcome in [SendOutcome.needsJoin, .noBuild, .notSaved] {
+            var s = KitScreenState(); s.choose(.idea); s.text = "Dark mode"; s.sending = true
+            s.sendFinished(outcome)
+            #expect(!s.sending && s.canSend && s.canClose)
+        }
+    }
+
     @Test func choosingCannotSend() { var s = KitScreenState(); s.text = "Hi"; #expect(!s.canSend) }
 }

@@ -48,14 +48,15 @@ public struct KitComment: Codable, Equatable, Sendable {
 }
 
 extension KitComment {
-    /// `kind` is absent in what kit 1.0 queued, and means a comment.
+    /// `kind` is absent in what kit 1.0 queued, and means a comment. A kind this version doesn't know also
+    /// reads as a comment, so the outbox never drops a queued comment.
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(id: try c.decode(String.self, forKey: .id), siteId: try c.decode(String.self, forKey: .siteId),
                   buildId: try c.decode(String.self, forKey: .buildId), appBuild: try c.decode(String.self, forKey: .appBuild),
                   text: try c.decode(String.self, forKey: .text), pin: try c.decodeIfPresent(Pin.self, forKey: .pin),
                   device: try c.decode(Device.self, forKey: .device), createdAt: try c.decode(String.self, forKey: .createdAt),
-                  kind: try c.decodeIfPresent(Kind.self, forKey: .kind) ?? .comment)
+                  kind: (try? c.decodeIfPresent(String.self, forKey: .kind)).flatMap(Kind.init(rawValue:)) ?? .comment)
     }
 }
 

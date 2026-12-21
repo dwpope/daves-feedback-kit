@@ -2,18 +2,6 @@
 import SwiftUI
 import UIKit
 
-/// How a Send went, as the screen needs to know it.
-enum SendOutcome: Sendable {
-    /// Saved on the phone; the screen closes and sending carries on behind.
-    case sent
-    /// No pass, or the service will not take it.
-    case needsJoin
-    /// No build to file the comment under.
-    case noBuild
-    /// It could not be written to the phone. The screen stays open.
-    case notSaved
-}
-
 /// The three-finger screen: the app's screen steps back into a framed picture, with Comment and Idea below it.
 /// Comment points at something on the picture; Idea is a wish for the app. The picture always goes with it.
 struct KitScreen: View {
@@ -23,6 +11,8 @@ struct KitScreen: View {
     let hasPass: @Sendable () async -> Bool
     let send: (_ kind: KitComment.Kind, _ text: String, _ pin: KitComment.Pin?) async -> SendOutcome
     let close: () -> Void
+    /// Reduce Motion: the screen just appears, already framed (no shrink).
+    let startsFramed: Bool
 
     private enum Note { case none, needsJoin, cantYet, notSaved }
 
@@ -31,22 +21,63 @@ struct KitScreen: View {
     @State private var joined: Bool?
     @State private var note = Note.none
     @FocusState private var typing: Bool
+    /// Shown once the screen's size is known; until then the app itself shows through, unchanged.
+    @State private var ready: Bool
+    /// False: the picture covers the screen exactly as the app looked. True: stepped back into its frame.
+    @State private var framed: Bool
+    /// Where the picture may go, and the whole screen, both in window points.
+    @State private var area = CGRect.zero
+    @State private var screen = CGRect.zero
     @Environment(\.openURL) private var openURL
 
     private static let backdrop = Color(red: 0.063, green: 0.067, blue: 0.078)
     private static let raised = Color(red: 0.165, green: 0.173, blue: 0.192)
     private static let panel = Color(red: 0.11, green: 0.114, blue: 0.129)
+    /// iOS's system blue, not the app's accent colour: white words on it always read clearly.
+    static let blue = Color(uiColor: .systemBlue)
+
+    init(image: UIImage, appName: String, hasPass: @escaping @Sendable () async -> Bool,
+         send: @escaping (_ kind: KitComment.Kind, _ text: String, _ pin: KitComment.Pin?) async -> SendOutcome,
+         close: @escaping () -> Void, startsFramed: Bool) {
+        self.image = image
+        self.appName = appName
+        self.hasPass = hasPass
+        self.send = send
+        self.close = close
+        self.startsFramed = startsFramed
+        _ready = State(initialValue: startsFramed)
+        _framed = State(initialValue: startsFramed)
+    }
 
     var body: some View {
         VStack(spacing: 12) {
             topBar
+                .opacity(framed ? 1 : 0)
+                .allowsHitTesting(framed)
+                .accessibilityHidden(!framed)
             picture
+                .scaleEffect(framed ? 1 : fullBleed.scale)
+                .offset(framed ? .zero : fullBleed.offset)
+                .opacity(ready ? 1 : 0)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { area = $0; stepBack() }
                 .padding(.horizontal, 16)
+                .zIndex(1)
             controls
+                .opacity(framed ? 1 : 0)
+                .offset(y: framed ? 0 : 24)
+                .allowsHitTesting(framed)
+                .accessibilityHidden(!framed)
+                .zIndex(2)
         }
         .padding(.top, 8)
-        .background(Self.backdrop.ignoresSafeArea())
+        .background {
+            Self.backdrop
+                .ignoresSafeArea()
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { screen = $0; stepBack() }
+                .opacity(ready ? 1 : 0)
+        }
+        .tint(Self.blue)
         .environment(\.colorScheme, .dark)
         .task {
             await checkPass()
@@ -61,6 +92,34 @@ struct KitScreen: View {
         .onChange(of: state.step) { _, step in
             // Straight to writing: the keyboard comes up and the writing area rises.
             if case .writing = step { typing = true }
+        }
+    }
+
+    // MARK: Stepping back
+
+    /// The scale and shift that make the fitted picture cover the whole screen, as the app looked.
+    private var fullBleed: (scale: CGFloat, offset: CGSize) {
+        let fitted = Self.fit(image.size, in: area)
+        guard fitted.width > 0, fitted.height > 0, screen.width > 0 else { return (1, .zero) }
+        let scale = max(screen.width / fitted.width, screen.height / fitted.height)
+        return (scale, CGSize(width: screen.midX - fitted.midX, height: screen.midY - fitted.midY))
+    }
+
+    /// Where a picture of `size` sits when scaled to fit `rect`, centred.
+    static func fit(_ size: CGSize, in rect: CGRect) -> CGRect {
+        guard size.width > 0, size.height > 0, rect.width > 0, rect.height > 0 else { return .zero }
+        let scale = min(rect.width / size.width, rect.height / size.height)
+        let fitted = CGSize(width: size.width * scale, height: size.height * scale)
+        return CGRect(x: rect.midX - fitted.width / 2, y: rect.midY - fitted.height / 2,
+                      width: fitted.width, height: fitted.height)
+    }
+
+    /// Once both sizes are known: one frame of the full-screen picture (it looks just like the app), then the shrink.
+    private func stepBack() {
+        guard !ready, area.width > 0, screen.width > 0 else { return }
+        ready = true
+        DispatchQueue.main.async {
+            withAnimation(.easeOut(duration: 0.35)) { framed = true }
         }
     }
 
@@ -126,9 +185,10 @@ struct KitScreen: View {
         Image(uiImage: image)
             .resizable()
             .scaledToFit()
-            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .clipShape(RoundedRectangle(cornerRadius: framed ? 18 : 0))
             .overlay {
-                RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.3), lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: framed ? 18 : 0)
+                    .stroke(Color.white.opacity(framed ? 0.3 : 0), lineWidth: 1.5)
             }
             .overlay {
                 GeometryReader { geo in
@@ -150,8 +210,8 @@ struct KitScreen: View {
                     }
                 }
             }
-            .shadow(color: .black.opacity(0.5), radius: 20, y: 12)
-            .opacity(joined == false ? 0.55 : 1)
+            .shadow(color: .black.opacity(framed ? 0.5 : 0), radius: 20, y: 12)
+            .opacity(joined == false && framed ? 0.55 : 1)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(KitWords.picture)
     }
@@ -190,7 +250,7 @@ struct KitScreen: View {
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 60, height: 60)
-                    .background(prominent ? Color.accentColor : Self.raised, in: Circle())
+                    .background(prominent ? Self.blue : Self.raised, in: Circle())
                     .accessibilityHidden(true)
                 Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.white)
             }
@@ -259,7 +319,7 @@ struct KitScreen: View {
         typing = false
         state.sending = true
         let outcome = await send(kind, state.text, state.pinToSend)
-        state.sending = false
+        state.sendFinished(outcome)
         switch outcome {
         case .sent: break  // the screen is closing
         case .needsJoin: note = .needsJoin

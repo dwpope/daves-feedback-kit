@@ -1,3 +1,15 @@
+/// How a Send went, as the screen needs to know it.
+enum SendOutcome: Sendable {
+    /// Saved on the phone; the screen closes and sending carries on behind.
+    case sent
+    /// No pass, or the service will not take it.
+    case needsJoin
+    /// No build to file the comment under.
+    case noBuild
+    /// It could not be written to the phone. The screen stays open.
+    case notSaved
+}
+
 /// What the three-finger screen is doing: choosing Comment or Idea, then writing one.
 /// The words and the pin are kept going back and forth, so nothing typed is lost by a change of mind.
 struct KitScreenState: Equatable, Sendable {
@@ -26,6 +38,13 @@ struct KitScreenState: Equatable, Sendable {
     var canSend: Bool {
         guard case .writing = step, !sending else { return false }
         return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Sent: the screen is closing, so Send, ✕ and ‹ stay off (a second tap must never send it twice).
+    /// Anything else: the screen stays, and the guest can try again.
+    mutating func sendFinished(_ outcome: SendOutcome) {
+        if case .sent = outcome { return }
+        sending = false
     }
 
     /// Not mid-send: a cancelled comment must never go anyway.

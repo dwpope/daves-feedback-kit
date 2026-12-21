@@ -122,6 +122,8 @@ final class KitController {
         guard let image = CaptureWindow.capture(window) else { guardian.sheetClosed(); return }
         let link = SheetLink()
         let store = store
+        // Reduce Motion: no shrink; the framed screen fades in.
+        let stillScreen = UIAccessibility.isReduceMotionEnabled
         let screen = KitScreen(
             image: image,
             appName: Self.appName,
@@ -140,16 +142,23 @@ final class KitController {
                 }
                 return outcome
             },
-            close: { link.controller?.dismiss(animated: true) }
+            close: { link.controller?.dismiss(animated: true) },
+            startsFramed: stillScreen
         )
         let hosting = KitSheetController(rootView: screen) { [weak self] in self?.sheetClosed() }
         // Over the whole app, which shows through only as the picture. Only ✕ closes it, so the words are never lost.
+        // It opens without a slide: its first frame is the picture covering the screen exactly as the app looked,
+        // which then shrinks into the frame. It fades away when it closes. Clear until the picture is in place.
         hosting.modalPresentationStyle = .overFullScreen
+        hosting.modalTransitionStyle = .crossDissolve
         hosting.modalPresentationCapturesStatusBarAppearance = true
         hosting.overrideUserInterfaceStyle = .dark
         hosting.isModalInPresentation = true
+        hosting.view.backgroundColor = .clear
+        // VoiceOver stays on the kit's screen, never the app underneath it.
+        hosting.modalForVoiceOver = true
         link.controller = hosting
-        present(hosting, in: window)
+        present(hosting, in: window, animated: stillScreen)
     }
 
     /// The name on the guest's Home Screen, for "Idea for …".
@@ -219,11 +228,11 @@ final class KitController {
     /// Over whatever is on top, so it works while the app has its own sheet up.
     /// False when UIKit would not show it (the app mid-transition, say); the guard is then let go.
     @discardableResult
-    private func present(_ controller: UIViewController, in window: UIWindow) -> Bool {
+    private func present(_ controller: UIViewController, in window: UIWindow, animated: Bool = true) -> Bool {
         var top = window.rootViewController
         while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
         guard let top else { sheetClosed(); return false }
-        top.present(controller, animated: true)
+        top.present(controller, animated: animated)
         guard controller.presentingViewController != nil else { sheetClosed(); return false }
         return true
     }
@@ -272,6 +281,8 @@ private final class SheetLink {
 /// screen means gone.
 private final class KitSheetController<Content: View>: UIHostingController<Content> {
     private var gone: (() -> Void)?
+    /// Over the whole app (which stays on screen underneath): VoiceOver must not reach the app.
+    var modalForVoiceOver = false
 
     init(rootView: Content, gone: @escaping () -> Void) {
         self.gone = gone
@@ -280,6 +291,23 @@ private final class KitSheetController<Content: View>: UIHostingController<Conte
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        markModal()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        markModal()  // by now the view is surely in the presentation's container
+    }
+
+    /// The app's views are siblings of the presentation's container, not of this view, so both are marked.
+    private func markModal() {
+        guard modalForVoiceOver else { return }
+        view.accessibilityViewIsModal = true
+        view.superview?.accessibilityViewIsModal = true
+    }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)

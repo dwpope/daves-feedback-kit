@@ -8,6 +8,8 @@ It also gives testers a welcome card the first time they open the app, and a thr
 
 A three-finger touch shrinks the app's screen into a framed picture with two buttons, Comment and Idea. Comment lets the tester pin a spot; Idea sends a wish to Dave, and it reaches him as a comment marked Idea. The picture is always sent, and "Sent, thanks" shows after Send.
 
+Kit 1.1 needs the Dave's Feedback service with database migration 0010; without it, ideas arrive as plain comments.
+
 ## The welcome card
 
 The card is only as tall as its content and shows at most one thing to try.
