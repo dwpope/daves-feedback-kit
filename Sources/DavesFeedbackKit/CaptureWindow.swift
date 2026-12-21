@@ -38,16 +38,27 @@ enum CaptureWindow {
     /// R13: the service takes only JPEG.
     nonisolated static let quality: CGFloat = 0.8
 
-    static func capture(_ window: UIWindow) -> UIImage? {
+    /// The picture, and where in the window it was taken from (below the status bar: see `KitGeometry.contentFrame`).
+    struct Capture {
+        let image: UIImage
+        let frame: CGRect
+    }
+
+    static func capture(_ window: UIWindow) -> Capture? {
         let bounds = window.bounds
-        let longest = max(bounds.width, bounds.height)
+        // With the status bar hidden, what is under it is the app's own and stays in the picture.
+        let statusBarShown = !(window.windowScene?.statusBarManager?.isStatusBarHidden ?? false)
+        let frame = KitGeometry.contentFrame(of: bounds, topInset: statusBarShown ? window.safeAreaInsets.top : 0)
+        let longest = max(frame.width, frame.height)
         guard longest > 0 else { return nil }
         let format = UIGraphicsImageRendererFormat()
         format.scale = min(window.traitCollection.displayScale, longestSide / longest)
         format.opaque = true
-        return UIGraphicsImageRenderer(bounds: bounds, format: format).image { _ in
+        // The renderer's bounds pick out the frame; the whole window is drawn into it at its own place.
+        let image = UIGraphicsImageRenderer(bounds: frame, format: format).image { _ in
             _ = window.drawHierarchy(in: bounds, afterScreenUpdates: false)
         }
+        return Capture(image: image, frame: frame)
     }
 
     nonisolated static func jpeg(_ image: UIImage) -> Data? {

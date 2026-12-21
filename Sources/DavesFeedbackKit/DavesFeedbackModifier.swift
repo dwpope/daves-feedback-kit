@@ -119,13 +119,15 @@ final class KitController {
         guard let window = window ?? Self.keyWindow() else { return }
         guard guardian.take(at: Date()) else { return }
         // The picture is taken before anything of the kit's is on screen.
-        guard let image = CaptureWindow.capture(window) else { guardian.sheetClosed(); return }
+        guard let capture = CaptureWindow.capture(window) else { guardian.sheetClosed(); return }
+        let image = capture.image
         let link = SheetLink()
         let store = store
         // Reduce Motion: no shrink; the framed screen fades in.
         let stillScreen = UIAccessibility.isReduceMotionEnabled
         let screen = KitScreen(
             image: image,
+            takenFrom: capture.frame,
             appName: Self.appName,
             hasPass: { await Task.detached { store.pass() != nil }.value },
             send: { [weak self] kind, text, pin in

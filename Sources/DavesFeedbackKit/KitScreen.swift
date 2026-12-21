@@ -6,6 +6,8 @@ import UIKit
 /// Comment points at something on the picture; Idea is a wish for the app. The picture always goes with it.
 struct KitScreen: View {
     let image: UIImage
+    /// Where in the window the picture was taken from, so its first frame sits exactly there.
+    let takenFrom: CGRect
     let appName: String
     /// Whether there is a pass, checked as the screen opens.
     let hasPass: @Sendable () async -> Bool
@@ -25,10 +27,15 @@ struct KitScreen: View {
     @State private var ready: Bool
     /// False: the picture covers the screen exactly as the app looked. True: stepped back into its frame.
     @State private var framed: Bool
-    /// Where the picture may go, and the whole screen, both in window points.
+    /// Where the picture may go, in window points.
     @State private var area = CGRect.zero
-    @State private var screen = CGRect.zero
     @Environment(\.openURL) private var openURL
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Short screens (an iPhone on its side): the picture on the leading side, everything else beside it,
+    /// so the picture, the top bar and Send all stay in view with the keyboard up.
+    private var sideBySide: Bool { verticalSizeClass == .compact }
 
     private static let backdrop = Color(red: 0.063, green: 0.067, blue: 0.078)
     private static let raised = Color(red: 0.165, green: 0.173, blue: 0.192)
@@ -36,10 +43,11 @@ struct KitScreen: View {
     /// iOS's system blue, not the app's accent colour: white words on it always read clearly.
     static let blue = Color(uiColor: .systemBlue)
 
-    init(image: UIImage, appName: String, hasPass: @escaping @Sendable () async -> Bool,
+    init(image: UIImage, takenFrom: CGRect, appName: String, hasPass: @escaping @Sendable () async -> Bool,
          send: @escaping (_ kind: KitComment.Kind, _ text: String, _ pin: KitComment.Pin?) async -> SendOutcome,
          close: @escaping () -> Void, startsFramed: Bool) {
         self.image = image
+        self.takenFrom = takenFrom
         self.appName = appName
         self.hasPass = hasPass
         self.send = send
@@ -50,31 +58,38 @@ struct KitScreen: View {
     }
 
     var body: some View {
+        // One layout that changes shape, so nothing (the words being typed, the keyboard) is lost on rotation.
+        let layout = sideBySide
+            ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 12))
+            : AnyLayout(VStackLayout(spacing: 12))
         VStack(spacing: 12) {
             topBar
                 .opacity(framed ? 1 : 0)
                 .allowsHitTesting(framed)
                 .accessibilityHidden(!framed)
-            picture
-                .scaleEffect(framed ? 1 : fullBleed.scale)
-                .offset(framed ? .zero : fullBleed.offset)
-                .opacity(ready ? 1 : 0)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { area = $0; stepBack() }
-                .padding(.horizontal, 16)
-                .zIndex(1)
-            controls
-                .opacity(framed ? 1 : 0)
-                .offset(y: framed ? 0 : 24)
-                .allowsHitTesting(framed)
-                .accessibilityHidden(!framed)
-                .zIndex(2)
+            layout {
+                picture
+                    .scaleEffect(framed ? 1 : fullBleed.scale)
+                    .offset(framed ? .zero : fullBleed.offset)
+                    .opacity(ready ? 1 : 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { area = $0; stepBack() }
+                    .padding(sideBySide ? .leading : .horizontal, 16)
+                    .padding(.bottom, sideBySide ? 12 : 0)
+                    .zIndex(1)
+                controls
+                    .frame(maxWidth: .infinity)
+                    .opacity(framed ? 1 : 0)
+                    .offset(y: framed ? 0 : 24)
+                    .allowsHitTesting(framed)
+                    .accessibilityHidden(!framed)
+                    .zIndex(2)
+            }
         }
         .padding(.top, 8)
         .background {
             Self.backdrop
                 .ignoresSafeArea()
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { screen = $0; stepBack() }
                 .opacity(ready ? 1 : 0)
         }
         .tint(Self.blue)
@@ -97,27 +112,17 @@ struct KitScreen: View {
 
     // MARK: Stepping back
 
-    /// The scale and shift that make the fitted picture cover the whole screen, as the app looked.
+    /// The scale and shift that put the fitted picture back where it was taken from, as the app looked.
     private var fullBleed: (scale: CGFloat, offset: CGSize) {
-        let fitted = Self.fit(image.size, in: area)
-        guard fitted.width > 0, fitted.height > 0, screen.width > 0 else { return (1, .zero) }
-        let scale = max(screen.width / fitted.width, screen.height / fitted.height)
-        return (scale, CGSize(width: screen.midX - fitted.midX, height: screen.midY - fitted.midY))
+        KitGeometry.fullBleed(from: KitGeometry.fit(image.size, in: area), to: takenFrom)
     }
 
-    /// Where a picture of `size` sits when scaled to fit `rect`, centred.
-    static func fit(_ size: CGSize, in rect: CGRect) -> CGRect {
-        guard size.width > 0, size.height > 0, rect.width > 0, rect.height > 0 else { return .zero }
-        let scale = min(rect.width / size.width, rect.height / size.height)
-        let fitted = CGSize(width: size.width * scale, height: size.height * scale)
-        return CGRect(x: rect.midX - fitted.width / 2, y: rect.midY - fitted.height / 2,
-                      width: fitted.width, height: fitted.height)
-    }
-
-    /// Once both sizes are known: one frame of the full-screen picture (it looks just like the app), then the shrink.
+    /// Once the picture's space is known it shows, covering the app exactly. Once the pass has been checked too
+    /// (so what goes below it, Comment and Idea or the join panel, is settled), everything steps back together.
     private func stepBack() {
-        guard !ready, area.width > 0, screen.width > 0 else { return }
-        ready = true
+        guard area.width > 0 else { return }
+        if !ready { ready = true }
+        guard !framed, joined != nil else { return }
         DispatchQueue.main.async {
             withAnimation(.easeOut(duration: 0.35)) { framed = true }
         }
@@ -125,8 +130,18 @@ struct KitScreen: View {
 
     private func checkPass() async {
         let has = await hasPass()
-        joined = has
-        if has, note == .needsJoin { note = .none }
+        let settle = {
+            joined = has
+            if has, note == .needsJoin { note = .none }
+        }
+        // Already framed (back from joining, say): the change cross-fades, or under Reduce Motion simply appears.
+        // Not yet framed: it goes with the step back.
+        if framed, !reduceMotion, joined != has {
+            withAnimation(.easeOut(duration: 0.3), settle)
+        } else {
+            settle()
+        }
+        stepBack()
     }
 
     // MARK: Top bar
@@ -197,13 +212,11 @@ struct KitScreen: View {
                             Color.clear
                                 .contentShape(Rectangle())
                                 .onTapGesture(coordinateSpace: .local) { at in
-                                    guard geo.size.width > 0, geo.size.height > 0 else { return }
-                                    state.tap(at: KitComment.Pin(x: min(max(at.x / geo.size.width, 0), 1),
-                                                                 y: min(max(at.y / geo.size.height, 0), 1)))
+                                    if let pin = KitGeometry.pin(at: at, in: geo.size) { state.tap(at: pin) }
                                 }
                         }
                         if let pin = state.pinToSend {
-                            KitPinDot()
+                            KitPinRing()
                                 .position(x: pin.x * geo.size.width, y: pin.y * geo.size.height)
                                 .accessibilityLabel(KitWords.pinLabel)
                         }
@@ -285,13 +298,16 @@ struct KitScreen: View {
         case .cantYet: Text(KitWords.cantCommentYet).foregroundStyle(.secondary)
         case .notSaved: Text(KitWords.couldntSave).foregroundStyle(.secondary)
         }
-        TextField(KitWords.textPlaceholder, text: $state.text, axis: .vertical)
-            .lineLimit(2...6)
-            .focused($typing)
-            .padding(12)
-            .background(Self.raised, in: RoundedRectangle(cornerRadius: 12))
-        HStack {
-            Spacer()
+        // Side by side (a short screen): Send beside the words, which stay short, so both fit above the keyboard.
+        let row = sideBySide
+            ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 10))
+            : AnyLayout(VStackLayout(alignment: .trailing, spacing: 10))
+        row {
+            TextField(KitWords.textPlaceholder, text: $state.text, axis: .vertical)
+                .lineLimit(sideBySide ? 1...3 : 2...6)
+                .focused($typing)
+                .padding(12)
+                .background(Self.raised, in: RoundedRectangle(cornerRadius: 12))
             if state.sending {
                 ProgressView().frame(height: 36)
             } else {
@@ -337,15 +353,19 @@ struct KitScreen: View {
     }
 }
 
-/// The pin: iOS's system blue with a white ring, as in Dave's Feedback.
-struct KitPinDot: View {
+/// The pin: a small ring of iOS's system blue, centred on the tapped spot. Its middle is clear, so what it points
+/// at still shows; thin white edges and a soft dark shadow keep it readable on light and dark pictures alike.
+struct KitPinRing: View {
+    static let diameter: CGFloat = 18
+
     var body: some View {
-        Circle()
-            .fill(.blue)
-            .stroke(.white, lineWidth: 3)
-            .frame(width: 24, height: 24)
-            .shadow(radius: 2)
-            .allowsHitTesting(false)
+        ZStack {
+            Circle().stroke(.white, lineWidth: 5)
+            Circle().stroke(KitScreen.blue, lineWidth: 2.5)
+        }
+        .frame(width: Self.diameter, height: Self.diameter)
+        .shadow(color: .black.opacity(0.6), radius: 1.5)
+        .allowsHitTesting(false)
     }
 }
 #endif
