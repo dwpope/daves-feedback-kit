@@ -1,50 +1,59 @@
 #if canImport(UIKit)
 import SwiftUI
 
-/// What's new and what to try, on the first launch of a build or after the card changes.
-/// The hint-only card is just the three-finger line.
+/// The first-launch card. Hint only: a big tapping mark over the three-finger line. With a card: what to try
+/// (or what's new), then a quiet reminder of the gesture. The sheet is as tall as this content; if the content
+/// is taller than the sheet can be (big text), the scrolling copy takes over.
 struct WelcomeCard: View {
     let welcome: Welcome
     let done: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if case .full(let card) = welcome {
-                        Text(card.note.trimmingCharacters(in: .whitespacesAndNewlines))
-                            .font(.body)
-                        let asks = card.asks.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                        if !asks.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
-                                ForEach(Array(asks.enumerated()), id: \.offset) { _, ask in
-                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                        Text("•").accessibilityHidden(true)
-                                        Text(ask)
-                                    }
-                                }
-                            }
-                        }
-                    }
+        // The plain content first, so a measurement of this view is its real height; the scrolling copy only
+        // wins when the plain one doesn't fit.
+        ViewThatFits(in: .vertical) {
+            content
+            ScrollView { content }.scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var text: WelcomeText { welcomeText(for: welcome) }
+
+    private var content: some View {
+        VStack(spacing: 16) {
+            if text.note == nil {
+                VStack(spacing: 12) {
+                    ThreeFingerMark(size: 84, animated: true)
                     Text(KitWords.hint)
                         .font(.body)
-                        .foregroundStyle(isFull ? .secondary : .primary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 6)
+            } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let heading = text.heading {
+                        Text(heading).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                    }
+                    if let note = text.note { Text(note).font(.body) }
+                    if let tryThis = text.tryThis { Text(tryThis).font(.body) }
+                    Divider()
+                    HStack(spacing: 10) {
+                        ThreeFingerMark(size: 30, animated: false)
+                        Text(KitWords.hint).font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .scrollBounceBehavior(.basedOnSize)
             Button(action: done) {
-                Text(KitWords.gotIt).bold().frame(maxWidth: .infinity)
+                Text(KitWords.ok).bold().frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
             .controlSize(.large)
         }
-        .padding(24)
-    }
-
-    private var isFull: Bool {
-        if case .full = welcome { return true }
-        return false
+        .padding(.horizontal, 24)
+        .padding(.vertical, 24)
     }
 }
 #endif

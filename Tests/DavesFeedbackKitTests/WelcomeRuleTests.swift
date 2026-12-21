@@ -50,4 +50,22 @@ struct WelcomeRuleTests {
         let real = Self.card("Welcome!", at: "2026-12-18T09:00:00Z")
         #expect(welcomeToShow(card: real, installedBuild: "124", seen: seen) == .full(real))
     }
+
+    static func card(note: String, asks: [String]) -> SharedCard {
+        SharedCard(note: note, asks: asks, updatedAt: "t1", latestAppBuild: "125", latestBuildId: "b1", siteId: "s1")
+    }
+
+    @Test func hintOnlyHasNoHeadingNoteOrTry() {
+        #expect(welcomeText(for: .hintOnly) == WelcomeText(heading: nil, note: nil, tryThis: nil))
+    }
+    @Test func aCardWithAThingToTryIsWhatToTry() {
+        let w = welcomeText(for: .full(Self.card(note: "  I changed the buzz. ", asks: ["Slouch on purpose.", "Second"])))
+        #expect(w == WelcomeText(heading: "What to try", note: "I changed the buzz.", tryThis: "Slouch on purpose."))
+    }
+    @Test func aBlankFirstAskIsSkipped() {
+        #expect(welcomeText(for: .full(Self.card(note: "n", asks: ["  ", "Try this"]))).tryThis == "Try this")
+    }
+    @Test func onlyBlankAsksIsWhatsNew() {
+        #expect(welcomeText(for: .full(Self.card(note: "n", asks: [" "]))) == WelcomeText(heading: "What's new", note: "n", tryThis: nil))
+    }
 }

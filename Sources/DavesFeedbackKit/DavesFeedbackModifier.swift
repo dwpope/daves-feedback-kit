@@ -99,7 +99,12 @@ final class KitController {
         let hosting = KitSheetController(rootView: card) { [weak self] in self?.sheetClosed() }
         link.controller = hosting
         if let sheet = hosting.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
+            // As tall as the card needs (measured at the window's width), never taller than a sheet can be.
+            let width = window.bounds.width
+            let height = hosting.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
+            sheet.detents = [.custom(identifier: .init("welcome")) { context in
+                min(height, context.maximumDetentValue)
+            }]
             sheet.prefersGrabberVisible = true
         }
         guard present(hosting, in: window) else { return }

@@ -31,3 +31,25 @@ public func welcomeToShow(card: SharedCard?, installedBuild: String, seen: SeenM
     if let card, !card.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .full(card) }
     return .hintOnly
 }
+
+/// The words on the welcome card, worked out from what it shows. Plain Swift so it is testable on the Mac.
+public struct WelcomeText: Equatable, Sendable {
+    public let heading: String?
+    public let note: String?
+    public let tryThis: String?
+}
+
+/// A hint-only card has no heading or note. A card with a thing to try is "What to try" and shows the first
+/// non-blank ask; one with only a note is "What's new".
+public func welcomeText(for welcome: Welcome) -> WelcomeText {
+    guard case .full(let card) = welcome else { return WelcomeText(heading: nil, note: nil, tryThis: nil) }
+    let note = card.note.trimmingCharacters(in: .whitespacesAndNewlines)
+    let ask = card.asks
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .first { !$0.isEmpty }
+    return WelcomeText(
+        heading: ask == nil ? KitWords.whatsNew : KitWords.whatToTry,
+        note: note,
+        tryThis: ask
+    )
+}
