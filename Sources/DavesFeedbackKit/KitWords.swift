@@ -17,8 +17,25 @@ enum KitWords {
     static let openDavesFeedback = "Open Dave's Feedback"
 
     // The welcome card
-    static let hint = "Tap with three fingers anywhere to tell me what you think."
+    static let hint = "Tap with three fingers on the screen to tell me what you think."
     static let gotIt = "Got it"
+    static let ok = "OK"
+    static let whatToTry = "What to try"
+    static let whatsNew = "What's new"
+
+    // The three-finger screen
+    static let comment = "Comment"
+    static let idea = "Idea"
+    // Used with String(format:) through ideaFor(_:); a property can't share the method's name.
+    static let ideaForFormat = "Idea for %@"
+    static let pointHint = "Tap to point at something"
+    static let sent = "Sent, thanks"
+    static let close = "Close"
+    static let back = "Back"
+
+    static func ideaFor(_ appName: String) -> String {
+        String(format: ideaForFormat, appName)
+    }
 
     // VoiceOver's way in (VoiceOver takes three-finger taps for itself)
     static let commentAction = "Comment"

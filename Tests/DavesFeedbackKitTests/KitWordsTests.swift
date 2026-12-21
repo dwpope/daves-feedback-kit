@@ -21,8 +21,22 @@ struct KitWordsTests {
     }
 
     @Test func welcomeWords() {
-        #expect(KitWords.hint == "Tap with three fingers anywhere to tell me what you think.")
+        #expect(KitWords.hint == "Tap with three fingers on the screen to tell me what you think.")
         #expect(KitWords.gotIt == "Got it")
+        #expect(KitWords.ok == "OK")
+        #expect(KitWords.whatToTry == "What to try")
+        #expect(KitWords.whatsNew == "What's new")
+    }
+
+    @Test func threeFingerScreenWords() {
+        #expect(KitWords.comment == "Comment")
+        #expect(KitWords.idea == "Idea")
+        #expect(KitWords.ideaForFormat == "Idea for %@")
+        #expect(KitWords.ideaFor("Aware") == "Idea for Aware")
+        #expect(KitWords.pointHint == "Tap to point at something")
+        #expect(KitWords.sent == "Sent, thanks")
+        #expect(KitWords.close == "Close")
+        #expect(KitWords.back == "Back")
     }
 
     @Test func voiceOverActionIsComment() {
