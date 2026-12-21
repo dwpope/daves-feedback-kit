@@ -129,7 +129,15 @@ final class KitController {
             send: { [weak self] kind, text, pin in
                 guard let self else { return .noBuild }
                 let outcome = await self.send(kind: kind, text: text, pin: pin, image: image)
-                if case .sent = outcome { link.controller?.dismiss(animated: true) }
+                if case .sent = outcome {
+                    // Saved on the phone (sent now or queued offline): say so once the screen has gone.
+                    let scene = window.windowScene
+                    if let controller = link.controller {
+                        controller.dismiss(animated: true) { SentNote.show(in: scene) }
+                    } else {
+                        SentNote.show(in: scene)
+                    }
+                }
                 return outcome
             },
             close: { link.controller?.dismiss(animated: true) }
