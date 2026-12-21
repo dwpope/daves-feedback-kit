@@ -1,14 +1,10 @@
 /// Every word the kit shows a guest. Dave's voice, plain English. `KitWordsTests` pins them.
 enum KitWords {
-    // The comment box
-    static let boxTitle = "Tell me what you think"
+    // Writing a comment
     static let textPlaceholder = "What's on your mind?"
-    static let pinHint = "Tap the picture to point at something."
     static let pinLabel = "Your pin"
     static let picture = "Picture of the screen"
-    static let includePicture = "Include picture"
     static let send = "Send"
-    static let cancel = "Cancel"
     static let cantCommentYet = "I can't take comments on this app yet."
     static let couldntSave = "I couldn't save that. Please try again."
 
@@ -18,7 +14,6 @@ enum KitWords {
 
     // The welcome card
     static let hint = "Tap with three fingers on the screen to tell me what you think."
-    static let gotIt = "Got it"
     static let ok = "OK"
     static let whatToTry = "What to try"
     static let whatsNew = "What's new"

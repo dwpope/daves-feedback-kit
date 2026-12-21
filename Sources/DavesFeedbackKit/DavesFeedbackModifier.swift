@@ -25,7 +25,7 @@ struct DavesFeedbackModifier: ViewModifier {
     }
 }
 
-/// One per app: the gesture, the welcome card and the comment box.
+/// One per app: the gesture, the welcome card and the three-finger screen.
 @MainActor
 final class KitController {
     private static var all: [String: KitController] = [:]
@@ -91,7 +91,7 @@ final class KitController {
     }
 
     private func showWelcome(_ welcome: Welcome, mark: SeenMark) {
-        // With the comment box already up, the card waits for the next launch (it isn't marked seen).
+        // With the three-finger screen already up, the card waits for the next launch (it isn't marked seen).
         guard let window, !guardian.isSheetUp else { return }
         guardian.sheetOpened()
         let link = SheetLink()
@@ -122,25 +122,39 @@ final class KitController {
         guard let image = CaptureWindow.capture(window) else { guardian.sheetClosed(); return }
         let link = SheetLink()
         let store = store
-        let box = CommentSheet(
+        let screen = KitScreen(
             image: image,
+            appName: Self.appName,
             hasPass: { await Task.detached { store.pass() != nil }.value },
-            send: { [weak self] text, pin, includePicture in
+            send: { [weak self] kind, text, pin in
                 guard let self else { return .noBuild }
-                let outcome = await self.send(text: text, pin: pin, image: includePicture ? image : nil)
+                let outcome = await self.send(kind: kind, text: text, pin: pin, image: image)
                 if case .sent = outcome { link.controller?.dismiss(animated: true) }
                 return outcome
             },
-            cancel: { link.controller?.dismiss(animated: true) }
+            close: { link.controller?.dismiss(animated: true) }
         )
-        let hosting = KitSheetController(rootView: box) { [weak self] in self?.sheetClosed() }
-        // Only Cancel closes it, so a stray swipe never loses the words.
+        let hosting = KitSheetController(rootView: screen) { [weak self] in self?.sheetClosed() }
+        // Over the whole app, which shows through only as the picture. Only ✕ closes it, so the words are never lost.
+        hosting.modalPresentationStyle = .overFullScreen
+        hosting.modalPresentationCapturesStatusBarAppearance = true
+        hosting.overrideUserInterfaceStyle = .dark
         hosting.isModalInPresentation = true
         link.controller = hosting
         present(hosting, in: window)
     }
 
-    private func send(text: String, pin: KitComment.Pin?, image: UIImage?) async -> SendOutcome {
+    /// The name on the guest's Home Screen, for "Idea for …".
+    private static var appName: String {
+        let info = Bundle.main
+        for key in ["CFBundleDisplayName", "CFBundleName"] {
+            if let name = info.object(forInfoDictionaryKey: key) as? String, !name.isEmpty { return name }
+        }
+        return "this app"
+    }
+
+    /// The picture always goes with it.
+    private func send(kind: KitComment.Kind, text: String, pin: KitComment.Pin?, image: UIImage) async -> SendOutcome {
         let store = store, client = client, siteId = siteId
         guard await Task.detached(operation: { store.pass() != nil }).value else { return .needsJoin }
         var buildId = await Task.detached(operation: { store.card(siteId: siteId)?.latestBuildId }).value
@@ -157,10 +171,10 @@ final class KitController {
         let comment = KitComment(
             id: UUID().uuidString.lowercased(), siteId: siteId, buildId: buildId, appBuild: Self.installedBuild,
             text: text.trimmingCharacters(in: .whitespacesAndNewlines), pin: pin, device: Self.device,
-            createdAt: Self.timestamp(Date()))
-        let jpeg: Data? = if let image { await Task.detached { CaptureWindow.jpeg(image) }.value } else { nil }
+            createdAt: Self.timestamp(Date()), kind: kind)
+        let jpeg = await Task.detached { CaptureWindow.jpeg(image) }.value
         let outbox = outbox
-        // On disk first; the box closes; sending carries on behind it. Not saved: the box stays, words and all.
+        // On disk first; the screen closes; sending carries on behind it. Not saved: the screen stays, words and all.
         guard await outbox.save(comment, jpeg: jpeg) else {
             log.error("A comment could not be saved")
             return .notSaved

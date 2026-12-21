@@ -3,14 +3,10 @@ import Testing
 
 struct KitWordsTests {
     @Test func commentBoxWords() {
-        #expect(KitWords.boxTitle == "Tell me what you think")
         #expect(KitWords.send == "Send")
-        #expect(KitWords.cancel == "Cancel")
-        #expect(KitWords.includePicture == "Include picture")
         #expect(KitWords.cantCommentYet == "I can't take comments on this app yet.")
         #expect(KitWords.couldntSave == "I couldn't save that. Please try again.")
         #expect(KitWords.textPlaceholder == "What's on your mind?")
-        #expect(KitWords.pinHint == "Tap the picture to point at something.")
         #expect(KitWords.pinLabel == "Your pin")
         #expect(KitWords.picture == "Picture of the screen")
     }
@@ -22,7 +18,6 @@ struct KitWordsTests {
 
     @Test func welcomeWords() {
         #expect(KitWords.hint == "Tap with three fingers on the screen to tell me what you think.")
-        #expect(KitWords.gotIt == "Got it")
         #expect(KitWords.ok == "OK")
         #expect(KitWords.whatToTry == "What to try")
         #expect(KitWords.whatsNew == "What's new")
