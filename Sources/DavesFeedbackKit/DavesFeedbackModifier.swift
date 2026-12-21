@@ -150,7 +150,7 @@ final class KitController {
         for key in ["CFBundleDisplayName", "CFBundleName"] {
             if let name = info.object(forInfoDictionaryKey: key) as? String, !name.isEmpty { return name }
         }
-        return "this app"
+        return KitWords.thisApp
     }
 
     /// The picture always goes with it.

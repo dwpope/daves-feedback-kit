@@ -23,6 +23,8 @@ enum KitWords {
     static let idea = "Idea"
     // Used with String(format:) through ideaFor(_:); a property can't share the method's name.
     static let ideaForFormat = "Idea for %@"
+    /// The app's name when the app gives none.
+    static let thisApp = "this app"
     static let pointHint = "Tap to point at something"
     static let sent = "Sent, thanks"
     static let close = "Close"

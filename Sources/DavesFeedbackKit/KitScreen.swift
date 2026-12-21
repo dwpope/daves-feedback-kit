@@ -49,15 +49,34 @@ struct KitScreen: View {
         .background(Self.backdrop.ignoresSafeArea())
         .environment(\.colorScheme, .dark)
         .task {
-            joined = await hasPass()
+            await checkPass()
         }
+        .task {
+            // Back from joining in Dave's Feedback: the pass is there now. (A notification, not scenePhase,
+            // which a hosting controller outside a SwiftUI scene doesn't reliably update.)
+            for await _ in NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification) {
+                await checkPass()
+            }
+        }
+        .onChange(of: state.step) { _, step in
+            // Straight to writing: the keyboard comes up and the writing area rises.
+            if case .writing = step { typing = true }
+        }
+    }
+
+    private func checkPass() async {
+        let has = await hasPass()
+        joined = has
+        if has, note == .needsJoin { note = .none }
     }
 
     // MARK: Top bar
 
+    /// Choosing, or not joined: ✕ on the left. Writing: ‹ on the left and ✕ still on the right.
     private var topBar: some View {
-        HStack(spacing: 8) {
-            if case .writing = state.step {
+        let writing = joined != false && state.step != .choosing
+        return HStack(spacing: 8) {
+            if writing {
                 roundButton("chevron.left", label: KitWords.back) {
                     typing = false
                     note = .none
@@ -65,7 +84,7 @@ struct KitScreen: View {
                 }
                 .disabled(state.sending)
             } else {
-                Color.clear.frame(width: 40, height: 40)
+                closeButton
             }
             Spacer(minLength: 0)
             if let title = state.title(appName: appName) {
@@ -74,11 +93,19 @@ struct KitScreen: View {
                 Text(KitWords.pointHint).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
-            // Not mid-send: a cancelled comment must never go anyway.
-            roundButton("xmark", label: KitWords.close, action: close)
-                .disabled(!state.canClose)
+            if writing {
+                closeButton
+            } else {
+                Color.clear.frame(width: 40, height: 40)
+            }
         }
         .padding(.horizontal, 16)
+    }
+
+    /// Not mid-send: a cancelled comment must never go anyway.
+    private var closeButton: some View {
+        roundButton("xmark", label: KitWords.close, action: close)
+            .disabled(!state.canClose)
     }
 
     private func roundButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
@@ -182,7 +209,12 @@ struct KitScreen: View {
             .padding(.top, 14)
             .padding(.bottom, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Self.panel, in: UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24))
+            // The panel's colour runs on under the home indicator; its contents stay clear of it.
+            .background {
+                UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24)
+                    .fill(Self.panel)
+                    .ignoresSafeArea(.container, edges: .bottom)
+            }
     }
 
     @ViewBuilder

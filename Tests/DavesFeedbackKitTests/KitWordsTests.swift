@@ -28,6 +28,7 @@ struct KitWordsTests {
         #expect(KitWords.idea == "Idea")
         #expect(KitWords.ideaForFormat == "Idea for %@")
         #expect(KitWords.ideaFor("Aware") == "Idea for Aware")
+        #expect(KitWords.thisApp == "this app")
         #expect(KitWords.pointHint == "Tap to point at something")
         #expect(KitWords.sent == "Sent, thanks")
         #expect(KitWords.close == "Close")
