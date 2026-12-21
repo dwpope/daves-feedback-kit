@@ -35,11 +35,27 @@ public struct KitComment: Codable, Equatable, Sendable {
     public var device: Device
     /// ISO 8601 with milliseconds, in UTC.
     public var createdAt: String
+    /// A comment on what is there, or an idea for the future.
+    public var kind: Kind
+
+    public enum Kind: String, Codable, Sendable { case comment, idea }
 
     public init(id: String, siteId: String, buildId: String, appBuild: String, text: String, pin: Pin?,
-                device: Device, createdAt: String) {
+                device: Device, createdAt: String, kind: Kind = .comment) {
         self.id = id; self.siteId = siteId; self.buildId = buildId; self.appBuild = appBuild
-        self.text = text; self.pin = pin; self.device = device; self.createdAt = createdAt
+        self.text = text; self.pin = pin; self.device = device; self.createdAt = createdAt; self.kind = kind
+    }
+}
+
+extension KitComment {
+    /// `kind` is absent in what kit 1.0 queued, and means a comment.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try c.decode(String.self, forKey: .id), siteId: try c.decode(String.self, forKey: .siteId),
+                  buildId: try c.decode(String.self, forKey: .buildId), appBuild: try c.decode(String.self, forKey: .appBuild),
+                  text: try c.decode(String.self, forKey: .text), pin: try c.decodeIfPresent(Pin.self, forKey: .pin),
+                  device: try c.decode(Device.self, forKey: .device), createdAt: try c.decode(String.self, forKey: .createdAt),
+                  kind: try c.decodeIfPresent(Kind.self, forKey: .kind) ?? .comment)
     }
 }
 
@@ -58,7 +74,7 @@ public struct KitClient: Sendable {
     /// The wire shape: every field `NewComment` has, with nulls written out.
     private struct Body: Encodable {
         let comment: KitComment
-        enum Keys: String, CodingKey { case siteId, buildId, text, pin, element, askText, device, createdAt, appBuild }
+        enum Keys: String, CodingKey { case siteId, buildId, text, pin, element, askText, device, createdAt, appBuild, kind }
         func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: Keys.self)
             try c.encode(comment.siteId, forKey: .siteId)
@@ -70,6 +86,7 @@ public struct KitClient: Sendable {
             try c.encode(comment.device, forKey: .device)
             try c.encode(comment.createdAt, forKey: .createdAt)
             try c.encode(comment.appBuild, forKey: .appBuild)
+            try c.encode(comment.kind, forKey: .kind)
         }
     }
 

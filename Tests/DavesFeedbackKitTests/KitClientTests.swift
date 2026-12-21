@@ -33,6 +33,17 @@ struct KitClientTests {
         #expect(json["askText"] is NSNull)
         #expect((json["device"] as? [String: String]) == ["model": "iPhone16,2", "os": "19.0"])
         #expect(json["id"] == nil)
+        #expect(json["kind"] as? String == "comment")
+    }
+
+    @Test func anIdeaIsSentAsKindIdea() async throws {
+        let net = StubNetwork()
+        net.queue(.status(201, "{}"))
+        var c = Self.comment(id: "abc")
+        c.kind = .idea
+        try await KitClient(session: net.session, pass: { "p" }).sendComment(c)
+        let json = try #require(JSONSerialization.jsonObject(with: net.seen[0].body) as? [String: Any])
+        #expect(json["kind"] as? String == "idea")
     }
 
     @Test func aNilPinIsSentAsNull() async throws {
