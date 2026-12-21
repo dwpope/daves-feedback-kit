@@ -108,7 +108,7 @@ final class KitController {
             sheet.prefersGrabberVisible = true
         }
         guard present(hosting, in: window) else { return }
-        // Seen as soon as it shows, however it goes away (Got it, a swipe, the app closing): never twice.
+        // Seen as soon as it shows, however it goes away (OK, a swipe, the app closing): never twice.
         if let data = try? JSONEncoder().encode(mark) { UserDefaults.standard.set(data, forKey: seenKey) }
     }
 

@@ -19,13 +19,14 @@ struct ThreeFingerMark: View {
             ForEach(0..<3, id: \.self) { i in
                 let p = Self.points[i]
                 Circle()
-                    .stroke(pulses ? Color.accentColor : Color.secondary.opacity(0.5), lineWidth: pulses ? 2 * scale : 3 * scale)
+                    .stroke(animated ? Color.accentColor : Color.secondary.opacity(0.5), lineWidth: animated ? 2 * scale : 3 * scale)
                     .frame(width: 24 * scale, height: 24 * scale)
                     .scaleEffect(pulses ? (tapped ? 1.5 : 0.7) : 1)
-                    .opacity(pulses ? (tapped ? 0 : 0.9) : 1)
+                    // The large mark under Reduce Motion keeps its dots and hides the rings, as the mockup does.
+                    .opacity(animated ? (pulses ? (tapped ? 0 : 0.9) : 0) : 1)
                     .position(x: p.x * scale, y: p.y * scale)
                 Circle()
-                    .fill(pulses ? Color.accentColor : Color.secondary)
+                    .fill(animated ? Color.accentColor : Color.secondary)
                     .frame(width: 18 * scale, height: 18 * scale)
                     .position(x: p.x * scale, y: p.y * scale)
             }
