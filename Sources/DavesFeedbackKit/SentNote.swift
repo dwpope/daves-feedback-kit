@@ -17,14 +17,22 @@ enum SentNote {
         guard let scene else { return }
         remove()
 
+        let appWindow = scene.windows.first { $0.isKeyWindow && !($0 is PassthroughWindow) }
+            ?? scene.windows.first { !($0 is PassthroughWindow) && !$0.isHidden }
+
         let note = PassthroughWindow(windowScene: scene)
         note.windowLevel = .alert + 1
         note.backgroundColor = .clear
-        note.rootViewController = NoteController()
+        note.rootViewController = NoteController(appWindow: appWindow)
         note.isHidden = false  // never makeKeyAndVisible: the note must not become key
         window = note
 
-        UIAccessibility.post(notification: .announcement, argument: KitWords.sent)
+        // Spoken, not focused: the note is hidden from VoiceOver. A beat after the dismiss, so its screen change doesn't cut it off.
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(0.3))
+            guard window === note else { return }
+            UIAccessibility.post(notification: .announcement, argument: KitWords.sent)
+        }
 
         timer = Task { @MainActor in
             try? await Task.sleep(for: shownFor)
@@ -52,8 +60,32 @@ private final class PassthroughWindow: UIWindow {
 }
 
 private final class NoteController: UIViewController {
+    private weak var appWindow: UIWindow?
+
+    init(appWindow: UIWindow?) {
+        self.appWindow = appWindow
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// The note leaves the status bar and rotation to the app: it asks what the app's top controller wants.
+    private var appTop: UIViewController? {
+        var top = appWindow?.rootViewController
+        while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
+        return top
+    }
+
+    override var prefersStatusBarHidden: Bool { appTop?.prefersStatusBarHidden ?? false }
+    override var preferredStatusBarStyle: UIStatusBarStyle { appTop?.preferredStatusBarStyle ?? .default }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        appTop?.supportedInterfaceOrientations ?? .all
+    }
+
     override func loadView() {
         let root = PassthroughView()
+        root.accessibilityElementsHidden = true
         root.backgroundColor = .clear
 
         let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterialDark))
@@ -68,7 +100,7 @@ private final class NoteController: UIViewController {
         label.textColor = .white
         label.numberOfLines = 0
         label.textAlignment = .center
-        label.isAccessibilityElement = true
+        label.isAccessibilityElement = false
         label.translatesAutoresizingMaskIntoConstraints = false
 
         blur.contentView.addSubview(label)
