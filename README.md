@@ -2,7 +2,15 @@
 
 DavesFeedbackKit lets a TestFlight app show up in Dave's Feedback. It keeps a shared pass, the latest note and the installed build in the Keychain, so the app and Dave's Feedback can see the same things.
 
-It also gives testers a comment box inside the app, and a welcome card the first time they open it. The package has two parts: `DavesFeedbackShared` (the shared Keychain storage, also used by Dave's Feedback) and `DavesFeedbackKit` (the comment box and welcome card).
+It also gives testers a welcome card the first time they open the app, and a three-finger screen for feedback. The package has two parts: `DavesFeedbackShared` (the shared Keychain storage, also used by Dave's Feedback) and `DavesFeedbackKit` (the welcome card and three-finger screen).
+
+## The three-finger screen
+
+A three-finger touch shrinks the app's screen into a framed picture with two buttons, Comment and Idea. Comment lets the tester pin a spot; Idea sends a wish to Dave, and it reaches him as a comment marked Idea. The picture is always sent, and "Sent, thanks" shows after Send.
+
+## The welcome card
+
+The card is only as tall as its content and shows at most one thing to try.
 
 ## Add it to an app
 
