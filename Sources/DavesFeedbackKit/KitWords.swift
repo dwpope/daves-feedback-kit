@@ -1,3 +1,5 @@
+import Foundation
+
 /// Every word the kit shows a guest. Dave's voice, plain English. `KitWordsTests` pins them.
 enum KitWords {
     // Writing a comment
@@ -48,4 +50,28 @@ enum KitWords {
 
     // VoiceOver's way in (VoiceOver takes three-finger taps for itself)
     static let commentAction = "Comment"
+
+    // Sign in with Apple
+    static let signInNote = "I'll see your name and what you send. I read comments with my AI assistant, Claude."
+    static let signInOffline = "I couldn't sign you in. Check your connection and try again."
+    static let signInFailed = "I couldn't sign you in. Please try again in a minute."
+    /// Blocked, or no access to this app.
+    static let noCommentingHere = "You can't comment on this app."
+    static let signOut = "Sign out"
+    static let deleteMyAccount = "Delete my account"
+    static let deleteQuestion = "Delete your account?"
+    static let deleteDetail = "I'll delete everything you've sent me, in all my apps, within 14 days. You can't undo this."
+    static let accountDeleted = "Your account has been deleted"
+    static let deleteFailed = "I couldn't do that. Check your connection and try again."
+    static let nothingToDelete = "I can't find an account to delete."
+
+    static func signedInAs(_ name: String) -> String {
+        "Signed in as \(name)"
+    }
+
+    /// The day and month in the phone's own calendar, in the order its locale puts them.
+    static func deletionAsked(by date: Date, locale: Locale = .autoupdatingCurrent) -> String {
+        let day = date.formatted(Date.FormatStyle(locale: locale, calendar: .autoupdatingCurrent).day().month(.wide))
+        return "You're signed out. I'll delete everything by \(day)."
+    }
 }

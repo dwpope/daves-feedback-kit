@@ -10,6 +10,12 @@ public enum KitError: Error, Equatable, Sendable {
     case rejected(status: Int)
     /// The service had a problem, or the answer was unreadable. Worth retrying later.
     case server(status: Int)
+    /// Dave has not opened this app to them, or has taken it away.
+    case noAccess
+    /// Dave has blocked their Apple ID.
+    case blocked
+    /// There is no account to delete.
+    case noAccount
 }
 
 /// A comment written inside a test app. Sent as Dave's Feedback's own `NewComment` with `element` and `askText` null.
@@ -60,6 +66,40 @@ extension KitComment {
     }
 }
 
+/// What a test app sends to join with an Apple ID. Apple was given the hash of `nonce`; `name` is only there the first time.
+public struct AppleJoin: Encodable, Equatable, Sendable {
+    public var identityToken: String
+    public var nonce: String
+    public var authorizationCode: String?
+    public var name: String?
+    public var deviceName: String
+    public var joinId: String
+
+    public init(identityToken: String, nonce: String, authorizationCode: String?, name: String?,
+                deviceName: String, joinId: String) {
+        self.identityToken = identityToken; self.nonce = nonce; self.authorizationCode = authorizationCode
+        self.name = name; self.deviceName = deviceName; self.joinId = joinId
+    }
+}
+
+/// The comment pass that joining gives a test app.
+public struct JoinedApp: Decodable, Equatable, Sendable {
+    public struct Person: Decodable, Equatable, Sendable {
+        public var id: String
+        public var name: String
+    }
+
+    public var token: String
+    public var person: Person
+    public var siteId: String
+}
+
+/// The service's word that an account will be deleted. The receipt has no name in it.
+public struct DeletionAsked: Codable, Equatable, Sendable {
+    public var receipt: String
+    public var deletesBy: String
+}
+
 /// Talks to the Dave's Feedback service with the guest's comment pass. Plain Foundation, so it also runs on the Mac.
 public struct KitClient: Sendable {
     private let session: URLSession
@@ -103,7 +143,12 @@ public struct KitClient: Sendable {
     /// The card Dave wrote for this app. With no card but a build, a note-less card, so the app can still comment.
     /// Nil only when there is neither a card nor any build.
     public func fetchCard(siteId: String) async throws -> SharedCard? {
-        let data = try await perform("GET", "api/apps/\(siteId)/card")
+        try await fetchCard(siteId: siteId, token: signedIn(pass()))
+    }
+
+    /// The same, with this sign-in in place of the shared pass.
+    public func fetchCard(siteId: String, token: String) async throws -> SharedCard? {
+        let data = try await perform("GET", "api/apps/\(siteId)/card", token: signedIn(token))
         guard let answer = try? JSONDecoder().decode(CardAnswer.self, from: data) else { throw KitError.server(status: 200) }
         let buildId = answer.latest?.buildId ?? answer.currentBuildId
         guard let card = answer.card else {
@@ -117,20 +162,78 @@ public struct KitClient: Sendable {
 
     /// 201 (new), 200 (already there) and 200 `{deleted:true}` (the guest deleted it meanwhile) all mean it is done.
     public func sendComment(_ comment: KitComment) async throws {
+        try await sendComment(comment, token: signedIn(pass()))
+    }
+
+    public func sendComment(_ comment: KitComment, token: String) async throws {
         let body = try JSONEncoder().encode(Body(comment: comment))
-        _ = try await perform("PUT", "api/comments/\(comment.id)", body: body, contentType: "application/json")
+        _ = try await perform("PUT", "api/comments/\(comment.id)", token: signedIn(token),
+                              body: body, contentType: "application/json")
     }
 
     /// The service only takes a JPEG here, as it does from Dave's Feedback.
     public func sendScreenshot(id: String, jpeg: Data) async throws {
-        _ = try await perform("PUT", "api/comments/\(id)/screenshot", body: jpeg, contentType: "image/jpeg")
+        try await sendScreenshot(id: id, jpeg: jpeg, token: signedIn(pass()))
     }
 
-    private func perform(_ method: String, _ path: String, body: Data? = nil, contentType: String? = nil) async throws -> Data {
-        guard let token = pass(), !token.isEmpty else { throw KitError.needsJoin }
+    public func sendScreenshot(id: String, jpeg: Data, token: String) async throws {
+        _ = try await perform("PUT", "api/comments/\(id)/screenshot", token: signedIn(token),
+                              body: jpeg, contentType: "image/jpeg")
+    }
+
+    // MARK: Sign in with Apple
+
+    private struct KindAnswer: Decodable { let kind: String }
+
+    /// Never sends a pass. Only a comment pass will do: a session here would be far more than a test app may hold.
+    public func join(_ body: AppleJoin) async throws -> JoinedApp {
+        let data = try await perform("POST", "api/join/apple", token: nil,
+                                     body: JSONEncoder().encode(body), contentType: "application/json")
+        guard try read(KindAnswer.self, from: data).kind == "pass" else { throw KitError.server(status: 200) }
+        return try read(JoinedApp.self, from: data)
+    }
+
+    public func signOut(token: String) async throws {
+        _ = try await perform("POST", "api/sign-out", token: signedIn(token))
+    }
+
+    public func askToDelete(token: String) async throws -> DeletionAsked {
+        let data = try await perform("POST", "api/my/account/delete", token: signedIn(token))
+        return try read(DeletionAsked.self, from: data)
+    }
+
+    /// For someone with no sign-in to ask with, such as someone blocked.
+    public func askToDelete(identityToken: String, nonce: String) async throws -> DeletionAsked {
+        let body = try JSONEncoder().encode(["identityToken": identityToken, "nonce": nonce])
+        let data = try await perform("POST", "api/account/delete/apple", token: nil,
+                                     body: body, contentType: "application/json")
+        return try read(DeletionAsked.self, from: data)
+    }
+
+    public func isDeleted(receipt: String) async throws -> Bool {
+        struct Status: Decodable { let done: Bool }
+        let data = try await perform("GET", "api/deletions/\(receipt)", token: nil)
+        return try read(Status.self, from: data).done
+    }
+
+    // MARK: Requests
+
+    private func signedIn(_ token: String?) throws -> String {
+        guard let token, !token.isEmpty else { throw KitError.needsJoin }
+        return token
+    }
+
+    private func read<Answer: Decodable>(_ type: Answer.Type, from data: Data) throws -> Answer {
+        guard let answer = try? JSONDecoder().decode(type, from: data) else { throw KitError.server(status: 200) }
+        return answer
+    }
+
+    /// With no token, nothing says who is asking.
+    private func perform(_ method: String, _ path: String, token: String?, body: Data? = nil,
+                         contentType: String? = nil) async throws -> Data {
         var request = URLRequest(url: base.appending(path: path))
         request.httpMethod = method
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body {
             request.httpBody = body
             if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
@@ -145,10 +248,26 @@ public struct KitClient: Sendable {
         guard let http = response as? HTTPURLResponse else { throw KitError.server(status: 0) }
         switch http.statusCode {
         case 200..<300: return data
-        case 401, 403: throw KitError.needsJoin
+        case 401: throw KitError.needsJoin
+        case 403:
+            switch Self.errorCode(data) {
+            case "no_access": throw KitError.noAccess
+            case "blocked": throw KitError.blocked
+            default: throw KitError.needsJoin
+            }
+        case 404 where Self.errorCode(data) == "no_account": throw KitError.noAccount
         case 408, 429: throw KitError.server(status: http.statusCode)
         case 400..<500: throw KitError.rejected(status: http.statusCode)
         default: throw KitError.server(status: http.statusCode)
         }
+    }
+
+    /// The `code` in `{"error":{"code":…}}`, if the answer has one.
+    private static func errorCode(_ data: Data) -> String? {
+        struct Refusal: Decodable {
+            struct Reason: Decodable { let code: String }
+            let error: Reason
+        }
+        return (try? JSONDecoder().decode(Refusal.self, from: data))?.error.code
     }
 }

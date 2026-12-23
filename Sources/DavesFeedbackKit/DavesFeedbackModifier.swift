@@ -203,7 +203,7 @@ final class KitController {
             case .success(let card)?:
                 if let card { await Task.detached { store.setCard(card, siteId: siteId) }.value }
                 buildId = card?.latestBuildId
-            case .failure(KitError.needsJoin)?: return .needsJoin
+            case .failure(KitError.needsJoin)?, .failure(KitError.noAccess)?, .failure(KitError.blocked)?: return .needsJoin
             case .failure, nil: break
             }
         }

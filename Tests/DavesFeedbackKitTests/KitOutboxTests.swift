@@ -96,6 +96,19 @@ struct KitOutboxTests {
         #expect(net.seen.last?.headers["Authorization"] == "Bearer new")
     }
 
+    @Test(arguments: ["no_access", "blocked"])
+    func aRefusalKeepsEveryCommentAndStopsThePass(code: String) async {
+        let net = StubNetwork()
+        let dir = folder()
+        let box = outbox(net, folder: dir)
+        await box.save(KitClientTests.comment(id: "c1", at: 1), jpeg: nil)
+        await box.save(KitClientTests.comment(id: "c2", at: 2), jpeg: nil)
+        net.queue(.status(403, #"{"error":{"code":"\#(code)","message":"x"}}"#))
+        await box.flush()
+        #expect(queued(dir) == ["c1", "c2"])
+        #expect(net.seen.count == 1)
+    }
+
     @Test func fiveHundredKeepsAndFourHundredDrops() async {
         let net = StubNetwork()
         let dir = folder()

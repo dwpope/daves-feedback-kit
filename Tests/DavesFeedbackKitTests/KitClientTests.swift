@@ -140,4 +140,137 @@ struct KitClientTests {
         #expect(try await client.fetchCard(siteId: "s1")
             == SharedCard(note: "", asks: [], updatedAt: "", latestAppBuild: nil, latestBuildId: "b1", siteId: "s1"))
     }
+
+    // MARK: Sign in with Apple
+
+    static let appleJoin = AppleJoin(identityToken: "it", nonce: "n1", authorizationCode: "ac", name: "Sarah",
+                                     deviceName: "iPhone", joinId: "j1")
+
+    private static func json(_ data: Data) throws -> [String: String] {
+        try #require(JSONSerialization.jsonObject(with: data) as? [String: String])
+    }
+
+    @Test func joinPostsTheAppleSignInWithNoAuthorization() async throws {
+        let net = StubNetwork()
+        net.queue(.status(200, #"{"kind":"pass","token":"t1","person":{"id":"p1","name":"Sarah"},"siteId":"s1"}"#))
+        // A pass on the phone must not travel with a join.
+        let joined = try await KitClient(session: net.session, pass: { "shared" }).join(Self.appleJoin)
+        #expect(joined == JoinedApp(token: "t1", person: .init(id: "p1", name: "Sarah"), siteId: "s1"))
+        let r = try #require(net.seen.first)
+        #expect(r.method == "POST")
+        #expect(r.path == "/api/join/apple")
+        #expect(r.headers["Authorization"] == nil)
+        #expect(r.headers["Content-Type"] == "application/json")
+        #expect(try Self.json(r.body) == ["identityToken": "it", "nonce": "n1", "authorizationCode": "ac",
+                                          "name": "Sarah", "deviceName": "iPhone", "joinId": "j1"])
+    }
+
+    @Test func joinLeavesOutANilNameAndCode() async throws {
+        let net = StubNetwork()
+        net.queue(.status(200, #"{"kind":"pass","token":"t","person":{"id":"p","name":"S"},"siteId":"s"}"#))
+        var body = Self.appleJoin
+        body.name = nil
+        body.authorizationCode = nil
+        _ = try await KitClient(session: net.session, pass: { nil }).join(body)
+        #expect(try Self.json(net.seen[0].body)
+            == ["identityToken": "it", "nonce": "n1", "deviceName": "iPhone", "joinId": "j1"])
+    }
+
+    @Test func aSessionAnswerToJoinIsNotTaken() async {
+        let net = StubNetwork()
+        net.queue(.status(200, #"{"kind":"session","token":"t","person":{"id":"p","name":"S"},"siteId":"s"}"#))
+        await #expect(throws: KitError.server(status: 200)) {
+            _ = try await KitClient(session: net.session, pass: { nil }).join(Self.appleJoin)
+        }
+    }
+
+    @Test func signOutPostsWithItsOwnToken() async throws {
+        let net = StubNetwork()
+        net.queue(.status(204, ""))
+        try await KitClient(session: net.session, pass: { "shared" }).signOut(token: "own")
+        let r = try #require(net.seen.first)
+        #expect(r.method == "POST")
+        #expect(r.path == "/api/sign-out")
+        #expect(r.headers["Authorization"] == "Bearer own")
+    }
+
+    @Test func askingToDeleteWhileSignedIn() async throws {
+        let net = StubNetwork()
+        net.queue(.status(202, #"{"receipt":"r_1-A","deletesBy":"2027-01-06T10:00:00.000Z"}"#))
+        let asked = try await KitClient(session: net.session, pass: { nil }).askToDelete(token: "own")
+        #expect(asked == DeletionAsked(receipt: "r_1-A", deletesBy: "2027-01-06T10:00:00.000Z"))
+        let r = try #require(net.seen.first)
+        #expect(r.method == "POST")
+        #expect(r.path == "/api/my/account/delete")
+        #expect(r.headers["Authorization"] == "Bearer own")
+    }
+
+    @Test func askingToDeleteWithAFreshAppleSignIn() async throws {
+        let net = StubNetwork()
+        net.queue(.status(202, #"{"receipt":"r","deletesBy":"d"}"#))
+        let asked = try await KitClient(session: net.session, pass: { "shared" }).askToDelete(identityToken: "it", nonce: "n1")
+        #expect(asked == DeletionAsked(receipt: "r", deletesBy: "d"))
+        let r = try #require(net.seen.first)
+        #expect(r.method == "POST")
+        #expect(r.path == "/api/account/delete/apple")
+        #expect(r.headers["Authorization"] == nil)
+        #expect(try Self.json(r.body) == ["identityToken": "it", "nonce": "n1"])
+    }
+
+    @Test func isDeletedAsksAboutTheReceipt() async throws {
+        let net = StubNetwork()
+        net.queue(.status(200, #"{"done":false}"#), .status(200, #"{"done":true}"#), .status(200, "nonsense"))
+        let client = KitClient(session: net.session, pass: { "shared" })
+        #expect(try await client.isDeleted(receipt: "r_1-A") == false)
+        #expect(try await client.isDeleted(receipt: "r_1-A") == true)
+        await #expect(throws: KitError.server(status: 200)) { _ = try await client.isDeleted(receipt: "r_1-A") }
+        #expect(net.seen[0].method == "GET")
+        #expect(net.seen[0].path == "/api/deletions/r_1-A")
+        #expect(net.seen[0].headers["Authorization"] == nil)
+    }
+
+    @Test func commentsPicturesAndCardsCanGoWithTheirOwnToken() async throws {
+        let net = StubNetwork()
+        net.queue(.status(201, "{}"), .status(204, ""),
+                  .status(200, #"{"siteId":"s1","card":null,"latest":null,"currentBuildId":"b1"}"#))
+        let client = KitClient(session: net.session, pass: { "shared" })
+        try await client.sendComment(Self.comment(id: "abc"), token: "own")
+        try await client.sendScreenshot(id: "abc", jpeg: Data([1]), token: "own")
+        #expect(try await client.fetchCard(siteId: "s1", token: "own")?.latestBuildId == "b1")
+        #expect(net.seen.map(\.path) == ["/api/comments/abc", "/api/comments/abc/screenshot", "/api/apps/s1/card"])
+        #expect(net.seen.allSatisfy { $0.headers["Authorization"] == "Bearer own" })
+    }
+
+    @Test func anEmptyTokenOfItsOwnNeverAsksTheNetwork() async {
+        let net = StubNetwork()
+        let client = KitClient(session: net.session, pass: { "shared" })
+        await #expect(throws: KitError.needsJoin) { try await client.sendComment(Self.comment(), token: "") }
+        await #expect(throws: KitError.needsJoin) { try await client.signOut(token: "") }
+        #expect(net.seen.isEmpty)
+    }
+
+    @Test(arguments: [
+        (403, "no_access", KitError.noAccess),
+        (403, "blocked", KitError.blocked),
+        (403, "pass_only", KitError.needsJoin),
+        (401, "bad_token", KitError.needsJoin),
+        (401, "blocked", KitError.needsJoin),
+        (404, "no_account", KitError.noAccount),
+        (404, "not_found", KitError.rejected(status: 404)),
+        (429, "slow_down", KitError.server(status: 429)),
+    ])
+    func refusalsAreTold(status: Int, code: String, expected: KitError) async {
+        let net = StubNetwork()
+        net.queue(.status(status, #"{"error":{"code":"\#(code)","message":"x"}}"#))
+        let client = KitClient(session: net.session, pass: { "p" })
+        await #expect(throws: expected) { try await client.sendComment(Self.comment()) }
+    }
+
+    @Test func aForbiddenAnswerWithNoReadableCodeMeansNeedsJoin() async {
+        let net = StubNetwork()
+        net.queue(.status(403, "<html>"))
+        await #expect(throws: KitError.needsJoin) {
+            try await KitClient(session: net.session, pass: { "p" }).sendComment(Self.comment())
+        }
+    }
 }

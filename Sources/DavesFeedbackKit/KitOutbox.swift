@@ -81,7 +81,7 @@ public actor KitOutbox {
             log.notice("The service had a problem (\(status)); will retry")
             return true  // that comment stays; later ones may still go
         } catch {
-            return false  // offline or needs a join: kept
+            return false  // offline, needs a join, no access or blocked: kept
         }
         if let jpeg = try? Data(contentsOf: dir.appending(path: "screenshot.jpg")) {
             do {
