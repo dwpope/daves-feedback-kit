@@ -195,16 +195,23 @@ actor KitSession {
 
         let account = KitAccount(token: joined.token, personId: joined.person.id, name: joined.person.name,
                                  appleUser: proof.appleUser)
+        let replaced = (try? own.account())?.token
         guard own.setAccount(account) else {
             // Nobody will hold this sign-in, so it must not stay alive.
             await end(joined.token)
             return .failed
         }
+        if let replaced, replaced != joined.token {
+            own.addEndedToken(replaced)
+            Task { await tellEnded(replaced) }  // the join doesn't wait for it
+        }
         own.clearUnfinished(appleUser: proof.appleUser)
         refused = false
         // The card says which build a comment is about.
         await checkBriefly()
-        return refused ? .refused : .joined
+        // That can end the sign-in, and so can the guest meanwhile.
+        if refused { return .refused }
+        return isInUse(joined.token) ? .joined : .failed
     }
 
     // MARK: Signing out
@@ -216,9 +223,9 @@ actor KitSession {
         await end(account.token)
     }
 
-    /// iOS says they have stopped using their Apple ID with this app.
-    func appleRevoked() {
-        guard signInWithApple else { return }
+    /// iOS says this Apple user has stopped using their Apple ID with the app. Somebody else may have signed in since it was asked.
+    func appleRevoked(appleUser: String) {
+        guard signInWithApple, (try? own.account())?.appleUser == appleUser else { return }
         dropAccount()
     }
 

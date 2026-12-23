@@ -177,6 +177,75 @@ struct KitSessionTests {
         #expect(phone.net.seen.count == 3)
     }
 
+    @Test(arguments: [(401, "sign_in", JoinResult.failed, KitAccess.join(apple: true)),
+                      (403, "blocked", .failed, .join(apple: true)), (403, "no_access", .refused, .refused)])
+    func aJoinWhoseSignInIsRefusedStraightAwayIsNotJoined(status: Int, code: String, result: JoinResult, access: KitAccess) async {
+        let phone = Phone()
+        let session = phone.session()
+        phone.net.queue(.status(200, Self.joined), .status(status, Self.error(code)))
+        #expect(await session.join(Self.proof(name: "Sarah"), deviceName: "iPhone") == result)
+        #expect(await session.access() == access)
+        #expect(phone.account == nil)
+    }
+
+    @Test func signingOutWhileAJoinFetchesTheCardIsNotJoined() async {
+        let phone = Phone()
+        let session = phone.session()
+        phone.net.during(Self.cardPath) { await session.signOut() }
+        phone.net.queue(.status(200, Self.joined), .status(204, ""), .status(200, Self.card))
+        #expect(await session.join(Self.proof(name: "Sarah"), deviceName: "iPhone") == .failed)
+        #expect(await session.access() == .join(apple: true))
+        #expect(phone.asked.last == "GET \(Self.cardPath) sarahs")
+    }
+
+    @Test func aJoinWaitsTwoSecondsForTheCardAndNoLonger() async {
+        let phone = Phone()
+        let (held, letGo) = AsyncStream.makeStream(of: Void.self)
+        phone.net.during(Self.cardPath) { for await _ in held {} }
+        phone.net.queue(.status(200, Self.joined), .status(200, Self.card))
+        let session = phone.session(wait: { #expect($0 == .seconds(2)) })
+        #expect(await session.join(Self.proof(name: "Sarah"), deviceName: "iPhone") == .joined)
+        #expect(phone.shared.card(siteId: "s1") == nil)
+        letGo.finish()
+        #expect(await session.check() == .ready(signedInAs: "Sarah"))
+        #expect(phone.shared.card(siteId: "s1")?.latestBuildId == "b1")
+    }
+
+    @Test func aJoinThatWorksAfterARefusedOneNeedsNoComingBack() async {
+        let phone = Phone()
+        let session = phone.session()
+        phone.net.queue(.status(403, Self.error("blocked")), .status(200, Self.joined), .status(200, Self.card))
+        #expect(await session.join(Self.proof("a2"), deviceName: "iPhone") == .refused)
+        #expect(await session.join(Self.proof(name: "Sarah"), deviceName: "iPhone") == .joined)
+        #expect(await session.access() == .ready(signedInAs: "Sarah"))
+    }
+
+    @Test func joiningOverAnotherSignInEndsTheOldOneWithoutWaitingForIt() async {
+        let phone = Phone(Self.tom)
+        let session = phone.session()
+        let (held, letGo) = AsyncStream.makeStream(of: Void.self)
+        phone.net.during("/api/sign-out") { for await _ in held {} }
+        phone.net.queue(.status(200, Self.joined), .status(200, Self.card), .status(204, ""))
+        #expect(await session.join(Self.proof(name: "Sarah"), deviceName: "iPhone") == .joined)
+        #expect(phone.account == Self.sarah)
+        // Remembered until the service has heard.
+        #expect(phone.own.endedTokens() == ["toms"])
+        letGo.finish()
+        for _ in 0..<500 where !phone.own.endedTokens().isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(phone.own.endedTokens().isEmpty)
+        #expect(phone.asked.last == "POST /api/sign-out toms")
+    }
+
+    @Test func aJoinThePhoneCannotKeepLeavesTheOldSignInAlone() async {
+        let bytes = OwnStoreTests.LockableBytes()
+        let phone = Phone(Self.tom, own: KeychainOwnStore(bytes: bytes))
+        phone.net.during("/api/join/apple") { bytes.refusesWrites = true }
+        phone.net.queue(.status(200, Self.joined), .status(204, ""))
+        #expect(await phone.session().join(Self.proof(name: "Sarah"), deviceName: "iPhone") == .failed)
+        #expect(phone.account == Self.tom)
+        #expect(phone.asked == ["POST /api/join/apple none", "POST /api/sign-out sarahs"])
+    }
+
     // MARK: Access
 
     @Test(arguments: [(404, "not_found"), (401, "sign_in")])
@@ -198,10 +267,7 @@ struct KitSessionTests {
 
     @Test(arguments: [404, 401])
     func withTheSettingOffNothingChangesAndTheOwnStoreIsLeftAlone(status: Int) async {
-        let own = MemoryOwnStore()
-        own.setAccount(Self.sarah)
-        own.addEndedToken("t1")
-        own.addReceipt("r1")
+        let own = RecordingOwnStore()
         let phone = Phone(shared: "shared", own: own, signInWithApple: false)
         let session = phone.session()
         phone.net.queue(.status(status, "{}"))
@@ -209,16 +275,35 @@ struct KitSessionTests {
         #expect(await session.maySend())
         #expect(await session.finishWaiting() == false)
         await session.signOut()
-        await session.appleRevoked()
+        await session.appleRevoked(appleUser: "a1")
         #expect(await session.join(Self.proof(), deviceName: "iPhone") == .failed)
         #expect(await session.delete() == .failed)
         #expect(await session.delete(with: Self.proof()) == .failed)
         #expect(phone.asked == ["GET \(Self.cardPath) shared"])
-        #expect(own.account() == Self.sarah && own.endedTokens() == ["t1"] && own.receipts() == ["r1"])
-        #expect(own.unfinished(appleUser: "a1") == nil)
         phone.shared.setPass(nil)
         #expect(await session.access() == .join(apple: false))
         #expect(await session.maySend() == false)
+        #expect(own.calls.isEmpty)
+    }
+
+    /// Notes every call, reads included.
+    final class RecordingOwnStore: OwnStoring, @unchecked Sendable {
+        private let lock = NSLock()
+        private var noted: [String] = []
+        var calls: [String] { lock.withLock { noted } }
+        private func note(_ call: String = #function) { lock.withLock { noted.append(call) } }
+
+        func account() -> KitAccount? { note(); return nil }
+        func setAccount(_ account: KitAccount?) -> Bool { note(); return true }
+        func unfinished(appleUser: String) -> UnfinishedJoin? { note(); return nil }
+        func setUnfinished(_ join: UnfinishedJoin) { note() }
+        func clearUnfinished(appleUser: String) { note() }
+        func endedTokens() -> [String] { note(); return [] }
+        func addEndedToken(_ token: String) -> Bool { note(); return true }
+        func removeEndedToken(_ token: String) { note() }
+        func receipts() -> [String] { note(); return [] }
+        func addReceipt(_ receipt: String) -> Bool { note(); return true }
+        func removeReceipt(_ receipt: String) { note() }
     }
 
     @Test(arguments: [(401, "sign_in"), (403, "blocked")])
@@ -411,13 +496,21 @@ struct KitSessionTests {
         await phone.write("s1", by: "sarah")
         phone.own.addReceipt("r1")
         let session = phone.session()
-        await session.appleRevoked()
+        await session.appleRevoked(appleUser: "a1")
         #expect(await session.access() == .ready(signedInAs: nil))
         #expect(phone.account == nil)
         #expect(phone.shared.pass() == "shared")
         #expect(phone.own.receipts() == ["r1"])
         #expect(await phone.waiting() == ["s1"])
         #expect(phone.net.seen.isEmpty)
+    }
+
+    @Test func stoppingWithAnotherAppleIDLeavesTheSignInAlone() async {
+        let phone = Phone(Self.tom)
+        let session = phone.session()
+        await session.appleRevoked(appleUser: "a1")
+        #expect(phone.account == Self.tom)
+        #expect(await session.access() == .ready(signedInAs: "Tom"))
     }
 
     // MARK: Deleting
@@ -527,6 +620,14 @@ struct KitSessionTests {
         phone.net.during("/api/my/account/delete") { phone.own.setAccount(Self.tom) }
         phone.net.queue(.status(202, Self.asked))
         #expect(await phone.session().delete() == .asked(by: Self.deletesBy))
+        #expect(phone.account == Self.tom)
+    }
+
+    @Test func aNewerSignInIsKeptWhenTheOldOneTurnsOutToHaveEndedWhileDeleting() async {
+        let phone = Phone(Self.sarah)
+        phone.net.during("/api/my/account/delete") { phone.own.setAccount(Self.tom) }
+        phone.net.queue(.status(401, "{}"))
+        #expect(await phone.session().delete() == .failed)
         #expect(phone.account == Self.tom)
     }
 
