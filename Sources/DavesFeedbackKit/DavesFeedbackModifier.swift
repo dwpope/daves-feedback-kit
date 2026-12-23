@@ -179,6 +179,7 @@ final class KitController {
         hosting.view.backgroundColor = .clear
         // VoiceOver stays on the kit's screen, never the app underneath it.
         hosting.modalForVoiceOver = true
+        hosting.shown = { requests.shown = true }
         link.controller = hosting
         if present(hosting, in: window, animated: stillScreen) { leaveRequests = requests }
     }
@@ -300,12 +301,13 @@ private final class SheetLink {
 }
 
 /// A kit sheet that tells the kit when it has gone, however it went: its own buttons, a swipe, or the app
-/// dismissing the sheet underneath it in code. Nothing is ever presented over a kit sheet, so going off
-/// screen means gone.
+/// dismissing the sheet underneath it in code. Only "Discard this comment?" is ever presented over a kit sheet,
+/// and it leaves the sheet on screen, so going off screen means gone.
 private final class KitSheetController<Content: View>: UIHostingController<Content> {
     private var gone: (() -> Void)?
     /// Over the whole app (which stays on screen underneath): VoiceOver must not reach the app.
     var modalForVoiceOver = false
+    var shown: (() -> Void)?
 
     init(rootView: Content, gone: @escaping () -> Void) {
         self.gone = gone
@@ -322,6 +324,7 @@ private final class KitSheetController<Content: View>: UIHostingController<Conte
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        shown?()
         markModal()  // by now the view is surely in the presentation's container
     }
 
@@ -334,7 +337,7 @@ private final class KitSheetController<Content: View>: UIHostingController<Conte
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        guard presentedViewController == nil, let gone else { return }
+        guard presentedViewController == nil || presentedViewController is UIAlertController, let gone else { return }
         self.gone = nil
         gone()
     }

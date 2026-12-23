@@ -30,8 +30,15 @@ struct KitScreen: View {
     @State private var note = Note.none
     /// "Discard this comment?" is up.
     @State private var asking = false
+    /// The shrink into the frame has finished; until then nothing leaves and no pin drops.
+    @State private var opened = false
+    /// The whole screen's size when it opened, and now (it changes on rotation).
+    @State private var openingSize: CGSize?
+    @State private var size = CGSize.zero
     /// On the way out: the picture is growing back into the app.
     @State private var leaving = false
+    /// The picture covers the app again: the backdrop goes first, so the last fade never dims the app.
+    @State private var grownBack = false
     @FocusState private var typing: Bool
     /// Shown once the screen's size is known; until then the app itself shows through, unchanged.
     @State private var ready: Bool
@@ -114,7 +121,11 @@ struct KitScreen: View {
                 }
             }
             .ignoresSafeArea()
-            .opacity(ready ? 1 : 0)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: {
+                size = $0
+                if openingSize == nil { openingSize = $0 }
+            }
+            .opacity(ready && !grownBack ? 1 : 0)
         }
         .tint(Self.blue)
         .environment(\.colorScheme, .dark)
@@ -127,6 +138,11 @@ struct KitScreen: View {
             for await _ in NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification) {
                 await checkPass()
             }
+        }
+        .task(id: framed) {
+            guard framed, !opened else { return }
+            if !startsFramed { try? await Task.sleep(for: .seconds(0.35)) }
+            opened = true
         }
         .onChange(of: leaveRequests.count) { leave() }
         .alert(KitWords.discardQuestion(state.kind), isPresented: $asking) {
@@ -147,7 +163,7 @@ struct KitScreen: View {
 
     /// ✕ or a three-finger tap. Not before the screen has finished opening, nor twice.
     private func leave() {
-        guard framed, !leaving, !asking else { return }
+        guard opened, leaveRequests.shown, !leaving, !asking else { return }
         switch state.leaving {
         case .stay: break
         case .ask: asking = true
@@ -155,15 +171,18 @@ struct KitScreen: View {
         }
     }
 
-    /// The picture grows back over the app, then the screen fades off it. Reduce Motion: only the fade.
+    /// The picture grows back over the app, then the screen fades off it. Only the fade under Reduce Motion, or when
+    /// the phone was turned meanwhile and the picture no longer has the app's shape.
     private func growBack() {
         leaving = true
         typing = false
-        guard !reduceMotion else { return close() }
+        guard !reduceMotion, size == openingSize else { return close() }
         withAnimation(.easeOut(duration: 0.3)) { framed = false }
         // Timed, not the animation's completion: on iOS 17 that never comes if the keyboard moves the picture meanwhile.
         Task {
             try? await Task.sleep(for: .seconds(0.35))
+            withAnimation(.easeOut(duration: 0.12)) { grownBack = true }
+            try? await Task.sleep(for: .seconds(0.12))
             close()
         }
     }
@@ -282,16 +301,17 @@ struct KitScreen: View {
             .overlay {
                 GeometryReader { geo in
                     ZStack(alignment: .topLeading) {
-                        if framed, joined == true, state.step != .writing(.idea) {
+                        if opened, !leaving, joined == true, state.step != .writing(.idea) {
                             PictureTap { at in
                                 guard let pin = KitGeometry.pin(at: at, in: geo.size) else { return }
                                 note = state.step == .choosing ? .none : note
                                 state.tap(at: pin)
                             }
                         }
-                        if framed, let pin = state.pinToSend {
+                        if let pin = state.pinToSend {
                             KitPinRing()
                                 .position(x: pin.x * geo.size.width, y: pin.y * geo.size.height)
+                                .opacity(framed ? 1 : 0)
                                 .accessibilityLabel(KitWords.pinLabel)
                         }
                     }
@@ -432,6 +452,8 @@ struct KitScreen: View {
 @Observable
 final class LeaveRequests {
     private(set) var count = 0
+    /// UIKit has finished presenting the screen. A dismissal asked for sooner could be ignored, and never asked again.
+    @ObservationIgnored var shown = false
     func add() { count += 1 }
 }
 
