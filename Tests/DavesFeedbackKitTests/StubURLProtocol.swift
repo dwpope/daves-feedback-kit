@@ -28,6 +28,21 @@ final class StubNetwork: @unchecked Sendable {
     }
     private var hook: (@Sendable (SeenRequest) -> Void)?
 
+    /// Runs `work` to its end while the next request to `path` is in flight. It may make requests of its own, whose
+    /// replies are then queued first. (`whileInFlight` can't: it holds up every request.)
+    func during(_ path: String, _ work: @escaping @Sendable () async -> Void) {
+        lock.withLock { meanwhile = (path, work) }
+    }
+    private var meanwhile: (path: String, work: @Sendable () async -> Void)?
+
+    fileprivate func workDuring(_ path: String?) -> (@Sendable () async -> Void)? {
+        lock.withLock {
+            guard let found = meanwhile, found.path == path else { return nil }
+            meanwhile = nil
+            return found.work
+        }
+    }
+
     var seen: [SeenRequest] { lock.withLock { seenRequests } }
 
     func queue(_ reply: Reply...) { lock.withLock { replies.append(contentsOf: reply) } }
@@ -84,6 +99,25 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.unknown))
             return
         }
+        guard let work = network.workDuring(request.url?.path) else { return reply(from: network) }
+        // Answered from this thread's run loop, as a URLProtocol must, but without blocking it meanwhile.
+        let loop = LoadingLoop(loop: CFRunLoopGetCurrent())
+        Task.detached { @Sendable in
+            await work()
+            loop.perform { self.reply(from: network) }
+        }
+    }
+
+    /// Run loops may be used from any thread, though the compiler can't know it.
+    private struct LoadingLoop: @unchecked Sendable {
+        let loop: CFRunLoop
+        func perform(_ block: @escaping @Sendable () -> Void) {
+            CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue, block)
+            CFRunLoopWakeUp(loop)
+        }
+    }
+
+    private func reply(from network: StubNetwork) {
         switch network.answer(request) {
         case .failure(let code):
             client?.urlProtocol(self, didFailWithError: URLError(code))

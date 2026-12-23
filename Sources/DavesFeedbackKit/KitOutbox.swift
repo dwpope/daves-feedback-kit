@@ -12,7 +12,8 @@ public actor KitOutbox {
         public enum Kind: Hashable, Sendable {
             /// Their comments are kept for when they sign in again.
             case signedOut
-            /// The app is closed to them, so their waiting comments are gone.
+            /// The app is closed to them. Their waiting comments are gone, unless it was the shared pass, or they
+            /// have signed in afresh since: then they are kept.
             case noAccess
         }
         public var sender: String?

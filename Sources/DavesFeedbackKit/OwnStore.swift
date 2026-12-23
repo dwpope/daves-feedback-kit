@@ -36,11 +36,15 @@ public protocol OwnStoring: Sendable {
     func clearUnfinished(appleUser: String)
     /// Sign-outs the service has not heard about yet.
     func endedTokens() -> [String]
-    func addEndedToken(_ token: String)
+    /// False when it was not kept.
+    @discardableResult
+    func addEndedToken(_ token: String) -> Bool
     func removeEndedToken(_ token: String)
     /// Deletions asked for and not yet done.
     func receipts() -> [String]
-    func addReceipt(_ receipt: String)
+    /// False when it was not kept.
+    @discardableResult
+    func addReceipt(_ receipt: String) -> Bool
     func removeReceipt(_ receipt: String)
 }
 
@@ -60,11 +64,17 @@ public final class MemoryOwnStore: OwnStoring, @unchecked Sendable {
     public func setUnfinished(_ join: UnfinishedJoin) { lock.withLock { joins[join.appleUser] = join } }
     public func clearUnfinished(appleUser: String) { lock.withLock { joins[appleUser] = nil } }
     public func endedTokens() -> [String] { lock.withLock { tokens } }
-    public func addEndedToken(_ token: String) { lock.withLock { if !tokens.contains(token) { tokens.append(token) } } }
+    @discardableResult
+    public func addEndedToken(_ token: String) -> Bool {
+        lock.withLock { if !tokens.contains(token) { tokens.append(token) } }
+        return true
+    }
     public func removeEndedToken(_ token: String) { lock.withLock { tokens.removeAll { $0 == token } } }
     public func receipts() -> [String] { lock.withLock { receiptValues } }
-    public func addReceipt(_ receipt: String) {
+    @discardableResult
+    public func addReceipt(_ receipt: String) -> Bool {
         lock.withLock { if !receiptValues.contains(receipt) { receiptValues.append(receipt) } }
+        return true
     }
     public func removeReceipt(_ receipt: String) { lock.withLock { receiptValues.removeAll { $0 == receipt } } }
 }
@@ -110,10 +120,16 @@ public final class KeychainOwnStore: OwnStoring, @unchecked Sendable {
     public func clearUnfinished(appleUser: String) { changeJoins { $0[appleUser] = nil } }
 
     public func endedTokens() -> [String] { list("endedTokens") }
-    public func addEndedToken(_ token: String) { changeList("endedTokens") { if !$0.contains(token) { $0.append(token) } } }
+    @discardableResult
+    public func addEndedToken(_ token: String) -> Bool {
+        changeList("endedTokens") { if !$0.contains(token) { $0.append(token) } }
+    }
     public func removeEndedToken(_ token: String) { changeList("endedTokens") { $0.removeAll { $0 == token } } }
     public func receipts() -> [String] { list("receipts") }
-    public func addReceipt(_ receipt: String) { changeList("receipts") { if !$0.contains(receipt) { $0.append(receipt) } } }
+    @discardableResult
+    public func addReceipt(_ receipt: String) -> Bool {
+        changeList("receipts") { if !$0.contains(receipt) { $0.append(receipt) } }
+    }
     public func removeReceipt(_ receipt: String) { changeList("receipts") { $0.removeAll { $0 == receipt } } }
 
     private func list(_ account: String) -> [String] {
@@ -122,11 +138,13 @@ public final class KeychainOwnStore: OwnStoring, @unchecked Sendable {
 
     // A list that can't be read just now looks empty to whoever asked, so it must not be written over.
 
-    private func changeList(_ account: String, _ change: (inout [String]) -> Void) {
+    /// False when the change was not kept.
+    @discardableResult
+    private func changeList(_ account: String, _ change: (inout [String]) -> Void) -> Bool {
         lock.withLock {
-            guard var values = try? read([String].self, account) ?? [] else { return }
+            guard var values = try? read([String].self, account) ?? [] else { return false }
             change(&values)
-            write(values.isEmpty ? nil : values, account)
+            return write(values.isEmpty ? nil : values, account)
         }
     }
 

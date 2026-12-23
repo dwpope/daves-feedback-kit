@@ -137,4 +137,19 @@ struct OwnStoreTests {
         bytes.refusesWrites = false
         #expect(store.setAccount(sarah))
     }
+
+    @Test func addingSaysWhetherItWasKept() {
+        let bytes = LockableBytes()
+        let store = KeychainOwnStore(bytes: bytes)
+        #expect(store.addEndedToken("t1"))
+        #expect(store.addReceipt("r1"))
+        #expect(store.addReceipt("r1"))  // already there
+        bytes.refusesWrites = true
+        #expect(!store.addEndedToken("t2"))
+        #expect(!store.addReceipt("r2"))
+        bytes.refusesWrites = false
+        bytes.locked = true
+        #expect(!store.addEndedToken("t2"))
+        #expect(!store.addReceipt("r2"))
+    }
 }
