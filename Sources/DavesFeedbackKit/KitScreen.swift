@@ -287,6 +287,7 @@ struct KitScreen: View {
         // Joined: back to the words, unless they are on the way out.
         case .writing where before == .join(apple: true) && !leaving && !asking: typing = true
         case .deletionAsked(let date): announce(KitWords.deletionAsked(by: date))
+        case .join(apple: true): if let words = state.saidOverADraft { announce(words) }
         default: break
         }
     }
@@ -496,6 +497,7 @@ struct KitScreen: View {
     private var closeButton: some View {
         roundButton("xmark", label: KitWords.close, action: leave)
             .disabled(!state.canClose)
+            .opacity(state.dimsClose ? 0.4 : 1)
     }
 
     private func roundButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {

@@ -299,6 +299,15 @@ struct KitScreenStateTests {
         #expect(Self.isHeldForAJoin(s))
     }
 
+    /// The new sign-in ended again before the screen heard, and the shared pass is in its place.
+    @Test func aJoinThatLeavesNobodySignedInHereDoesNotHandOverTheWords() {
+        for writer in [Self.sarah, .join(apple: true)] {
+            var s = Self.draft(as: Self.sarah); s.accessChanged(writer); s.accessChanged(.join(apple: true))
+            _ = s.startJoining(); s.joinFinished(.joined, access: .ready(signedInAs: nil))
+            #expect(!s.canSend && Self.isHeldForAJoin(s))
+        }
+    }
+
     @Test func aJoinThatFailedLeavesTheWordsHeldAndSaysWhy() {
         for now in [Self.shared, Self.tom] {
             var s = Self.draft(as: Self.sarah); s.accessChanged(Self.shared)
@@ -322,7 +331,36 @@ struct KitScreenStateTests {
         #expect(s.panel == .join(apple: true) && !s.canSend)
     }
 
+    /// VoiceOver can't see that Apple's button has taken the place of the words.
+    @Test func aDraftGivingWayToApplesPanelIsSaidAloud() {
+        for now in [KitAccess.join(apple: true), Self.shared] {
+            var s = Self.draft(as: Self.sarah)
+            #expect(s.saidOverADraft == nil)
+            s.accessChanged(now)
+            #expect(s.saidOverADraft == KitWords.signInNote)
+            _ = s.startJoining(); s.joinFinished(.offline, access: now)
+            #expect(s.saidOverADraft == nil && s.problem != nil)
+        }
+        #expect(Self.apple(.join(apple: true)).saidOverADraft == nil)
+        var refused = Self.draft(as: Self.sarah); refused.accessChanged(.refused)
+        #expect(refused.saidOverADraft == nil)
+        var off = KitScreenState(); off.accessChanged(.ready(signedInAs: nil)); off.choose(.comment); off.text = "Hi"
+        off.accessChanged(.join(apple: false))
+        #expect(off.saidOverADraft == nil)
+    }
+
     // MARK: Signed in as, and deleting
+
+    @Test func theCrossIsDimmedOnlyWhileADeletionIsAskedFor() {
+        var s = Self.apple()
+        #expect(!s.dimsClose)
+        _ = s.startDeleting()
+        #expect(s.dimsClose && !s.canClose)
+        s.deleteFinished(.failed, access: Self.sarah)
+        #expect(!s.dimsClose)
+        var sending = Self.draft(as: Self.sarah); sending.sending = true
+        #expect(!sending.dimsClose)
+    }
 
     @Test func theNameShowsOnlyWhileChoosing() {
         var s = Self.apple()

@@ -122,6 +122,9 @@ struct KitScreenState: Equatable, Sendable {
     /// nor during a delete, whose answer they must see. A join already on its way finishes without the screen.
     var canClose: Bool { !sending && work != .askingApple && work != .deleting }
 
+    /// ✕ steps back while a deletion is asked for, which can take a while and which it can't stop.
+    var dimsClose: Bool { work == .deleting }
+
     // MARK: Sending
 
     /// Sent: the screen is closing, so Send, ✕ and ‹ stay off (a second tap must never send it twice).
@@ -193,7 +196,8 @@ struct KitScreenState: Equatable, Sendable {
     mutating func joinFinished(_ result: JoinResult, access now: KitAccess) {
         work = nil
         accessChanged(now)
-        if result == .joined, case .ready = now, writer != nil { writer = whoIsHere }
+        // Only to somebody signed in here. The shared pass may be in use again by now, and it may be anybody's.
+        if result == .joined, case .ready(_, _?) = now, writer != nil { writer = whoIsHere }
         guard case .join = accessForWords else { return }
         switch result {
         case .joined: break
@@ -238,6 +242,11 @@ struct KitScreenState: Equatable, Sendable {
         case .ready: return step == .choosing ? .choosing : .writing
         case nil: return step == .choosing ? .waiting : .writing
         }
+    }
+
+    /// Said aloud when Apple's panel takes the place of a draft: what the panel says. A problem is said by itself.
+    var saidOverADraft: String? {
+        hasWords && problem == nil && panel == .join(apple: true) ? KitWords.signInNote : nil
     }
 
     /// The name for "Signed in as", which only shows while choosing.

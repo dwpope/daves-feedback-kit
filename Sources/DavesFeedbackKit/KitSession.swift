@@ -38,6 +38,10 @@ actor KitSession {
     private var lastKnown: KitAccess?
     private var joining = false
     private var deleting = false
+    private var finishing = false
+    private var finishAgain = false
+    /// The sign-outs on their way to the service, by token.
+    private var telling: [String: Task<Void, Never>] = [:]
     private var checking: (number: Int, token: String, task: Task<Void, Never>)?
     private var checks = 0
 
@@ -116,7 +120,8 @@ actor KitSession {
         guard await maySend(), let pass = usablePass(), access() == showing else { return refused ? .refused : .needsJoin }
         if buildId == nil {
             await checkBriefly(for: Self.patienceForABuild)
-            guard access() == showing else { return refused ? .refused : .needsJoin }
+            // They can also have asked, meanwhile, for everything of theirs to be deleted.
+            guard !deleting, access() == showing else { return refused ? .refused : .needsJoin }
         }
         guard let buildId else { return .noBuild }
         return .ready(sender: pass.sender, buildId: buildId)
@@ -267,15 +272,21 @@ actor KitSession {
     @discardableResult
     func startSigningOut() -> Task<Void, Never>? {
         guard signInWithApple, let account = try? own.account() else { return nil }
+        return end(account)
+    }
+
+    /// iOS says this Apple user has stopped using their Apple ID with the app, which signs them out. Somebody else may have
+    /// signed in since it was asked.
+    func appleRevoked(appleUser: String) {
+        guard signInWithApple, let account = try? own.account(), account.appleUser == appleUser else { return }
+        end(account)
+    }
+
+    @discardableResult
+    private func end(_ account: KitAccount) -> Task<Void, Never> {
         dropAccount()
         own.addEndedToken(account.token)
         return Task { await tellEnded(account.token) }
-    }
-
-    /// iOS says this Apple user has stopped using their Apple ID with the app. Somebody else may have signed in since it was asked.
-    func appleRevoked(appleUser: String) {
-        guard signInWithApple, (try? own.account())?.appleUser == appleUser else { return }
-        dropAccount()
     }
 
     /// Remembers the token until the service has heard. Tells it once even if the phone can't remember.
@@ -284,7 +295,21 @@ actor KitSession {
         await tellEnded(token)
     }
 
+    /// Never two at once for one token: a second waits for the first, and tells the service only if that was lost.
     private func tellEnded(_ token: String) async {
+        while let already = telling[token] {
+            await already.value
+            guard own.endedTokens().contains(token) else { return }
+        }
+        let task = Task {
+            await tell(token)
+            telling[token] = nil
+        }
+        telling[token] = task
+        await task.value
+    }
+
+    private func tell(_ token: String) async {
         do {
             try await client.signOut(token: token)
         } catch KitError.needsJoin {
@@ -367,14 +392,23 @@ actor KitSession {
 
     /// Tells the service of sign-outs, then asks about deletions and gives the receipts of those that are done. They are
     /// kept, and given again next time, until `forgetDeletions`.
+    ///
+    /// Safe to call often: a call made while one runs gives nothing itself, and has that one ask once more about whatever
+    /// got no answer. What was out as the phone slept is usually lost.
     func finishWaiting() async -> [String] {
         guard signInWithApple else { return [] }
-        for token in own.endedTokens() { await tellEnded(token) }
-        var done: [String] = []
-        for receipt in own.receipts() where (try? await client.isDeleted(receipt: receipt)) == true {
-            done.append(receipt)
-        }
-        return done
+        if finishing { finishAgain = true; return [] }
+        finishing = true
+        defer { finishing = false }
+        var answers: [String: Bool] = [:]
+        repeat {
+            finishAgain = false
+            for token in own.endedTokens() { await tellEnded(token) }
+            for receipt in own.receipts() where answers[receipt] == nil {
+                answers[receipt] = try? await client.isDeleted(receipt: receipt)
+            }
+        } while finishAgain
+        return own.receipts().filter { answers[$0] == true }
     }
 
     /// The person has been told.

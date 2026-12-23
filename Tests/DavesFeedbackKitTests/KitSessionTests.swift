@@ -491,18 +491,35 @@ struct KitSessionTests {
         #expect(phone.own.endedTokens().isEmpty)
     }
 
-    @Test func stoppingWithAppleDropsOnlyTheAppsOwnSignIn() async {
+    @Test func stoppingWithAppleDropsOnlyTheAppsOwnSignInAndTellsTheService() async {
         let phone = Phone(Self.sarah, shared: "shared")
         await phone.write("s1", by: "sarah")
         phone.own.addReceipt("r1")
         let session = phone.session()
+        phone.net.during("/api/sign-out") { #expect(phone.own.endedTokens() == ["sarahs"]) }
+        phone.net.queue(.status(204, ""))
         await session.appleRevoked(appleUser: "a1")
         #expect(await session.access() == .ready(signedInAs: nil))
         #expect(phone.account == nil)
         #expect(phone.shared.pass() == "shared")
         #expect(phone.own.receipts() == ["r1"])
         #expect(await phone.waiting() == ["s1"])
-        #expect(phone.net.seen.isEmpty)
+        await Self.until { phone.net.seen.count == 1 && phone.own.endedTokens().isEmpty }
+        #expect(phone.asked == ["POST /api/sign-out sarahs"])
+        #expect(phone.own.endedTokens().isEmpty)
+    }
+
+    @Test func stoppingWithAppleOfflineTheServiceIsToldNextTime() async {
+        let phone = Phone(Self.sarah)
+        let session = phone.session()
+        phone.net.queue(.failure(.notConnectedToInternet), .status(204, ""))
+        await session.appleRevoked(appleUser: "a1")
+        #expect(phone.account == nil)
+        #expect(phone.own.endedTokens() == ["sarahs"])
+        await Self.until { phone.net.seen.count == 1 }
+        #expect(await session.finishWaiting() == [])
+        #expect(phone.own.endedTokens().isEmpty)
+        #expect(phone.asked == Array(repeating: "POST /api/sign-out sarahs", count: 2))
     }
 
     @Test func stoppingWithAnotherAppleIDLeavesTheSignInAlone() async {
@@ -511,6 +528,13 @@ struct KitSessionTests {
         await session.appleRevoked(appleUser: "a1")
         #expect(phone.account == Self.tom)
         #expect(await session.access() == .ready(signedInAs: "Tom", personId: "tom"))
+        #expect(phone.own.endedTokens().isEmpty)
+        #expect(phone.net.seen.isEmpty)
+    }
+
+    /// Waits up to 5 seconds for something that happens behind the session.
+    static func until(_ done: () -> Bool) async {
+        for _ in 0..<500 where !done() { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
     // MARK: Deleting
@@ -695,6 +719,55 @@ struct KitSessionTests {
         #expect(phone.asked.count == 2)
     }
 
+    /// The app is opened again while the launch's questions are still out.
+    @Test func aSecondFinishDuringOneAsksNothingAgain() async {
+        let phone = Phone()
+        phone.own.addEndedToken("old")
+        phone.own.addReceipt("r1")
+        phone.own.addReceipt("r2")
+        let session = phone.session()
+        phone.net.during("/api/sign-out") { #expect(await session.finishWaiting() == []) }
+        phone.net.queue(.status(204, ""), .status(200, #"{"done":true}"#), .status(200, #"{"done":false}"#))
+        #expect(await session.finishWaiting() == ["r1"])
+        #expect(phone.asked == ["POST /api/sign-out old", "GET /api/deletions/r1 none", "GET /api/deletions/r2 none"])
+        // The next return asks about what is still waiting.
+        phone.net.queue(.status(200, #"{"done":true}"#), .status(200, #"{"done":true}"#))
+        #expect(await session.finishWaiting() == ["r1", "r2"])
+    }
+
+    /// A question that was out as the phone slept is usually lost, and the return must not be lost with it.
+    @Test func whatWasLostDuringASecondFinishIsAskedOnceMore() async {
+        let phone = Phone()
+        phone.own.addEndedToken("old")
+        phone.own.addReceipt("r1")
+        let session = phone.session()
+        phone.net.during("/api/sign-out") { #expect(await session.finishWaiting() == []) }
+        phone.net.queue(.failure(.networkConnectionLost), .failure(.networkConnectionLost),
+                        .status(204, ""), .status(200, #"{"done":true}"#))
+        #expect(await session.finishWaiting() == ["r1"])
+        #expect(phone.own.endedTokens().isEmpty)
+        #expect(phone.asked == ["POST /api/sign-out old", "GET /api/deletions/r1 none",
+                                "POST /api/sign-out old", "GET /api/deletions/r1 none"])
+    }
+
+    /// Signed out, away and straight back: the service is told once, or again if that was lost.
+    @Test(arguments: [false, true])
+    func aFinishDuringASignOutWaitsForIt(lost: Bool) async {
+        let phone = Phone(Self.sarah)
+        let session = phone.session()
+        let (finished, done) = AsyncStream.makeStream(of: [String].self)
+        phone.net.during("/api/sign-out") {
+            Task { done.yield(await session.finishWaiting()); done.finish() }
+            try? await Task.sleep(for: .milliseconds(100))  // time for a second one to go out, if there were one
+            #expect(phone.net.seen.isEmpty)
+        }
+        phone.net.queue(lost ? .failure(.networkConnectionLost) : .status(204, ""), .status(204, ""))
+        await session.signOut()
+        for await receipts in finished { #expect(receipts == []) }
+        #expect(phone.asked == Array(repeating: "POST /api/sign-out sarahs", count: lost ? 2 : 1))
+        #expect(phone.own.endedTokens().isEmpty)
+    }
+
     // MARK: One thing at a time
 
     @Test func whileADeleteRunsNothingElseOfTheirsStarts() async {
@@ -818,6 +891,30 @@ struct KitSessionTests {
         let phone = Phone(Self.sarah)
         phone.net.queue(.failure(.notConnectedToInternet), .status(403, Self.error("no_access")))
         #expect(await phone.session().readyToSend(showing: .ready(signedInAs: "Sarah", personId: "sarah")) == .refused)
+    }
+
+    /// The comment would be saved just as everything of theirs is thrown away.
+    @Test func aDeleteStartedWhileWaitingForTheBuildStopsTheSend() async {
+        let phone = Phone(Self.sarah)
+        let session = phone.session()
+        let (held, letGo) = AsyncStream.makeStream(of: Void.self)
+        let (deleting, started) = AsyncStream.makeStream(of: Void.self)
+        phone.net.during(Self.cardPath) {
+            phone.net.during(Self.cardPath) {
+                phone.net.during("/api/my/account/delete") {
+                    started.finish()
+                    for await _ in held {}
+                }
+                Task { #expect(await session.delete() == .asked(by: Self.deletesBy)) }
+                for await _ in deleting {}
+            }
+        }
+        phone.net.queue(.failure(.notConnectedToInternet), .status(200, Self.card), .status(202, Self.asked))
+        #expect(await session.readyToSend(showing: .ready(signedInAs: "Sarah", personId: "sarah")) == .needsJoin)
+        #expect(phone.shared.card(siteId: "s1")?.latestBuildId == "b1")
+        #expect(phone.account == Self.sarah)  // the delete is still on its way
+        letGo.finish()
+        await Self.until { phone.account == nil }
     }
 
     @Test func aSlowServiceHoldsASendForTwoSecondsOrTenWithoutABuild() async {

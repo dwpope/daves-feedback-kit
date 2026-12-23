@@ -107,11 +107,7 @@ final class KitController {
             }
             // A card that arrives now shows on the next launch.
             if signInWithApple {
-                // Apart, so that a slow card or comment never holds back news of a deletion.
-                Task.detached(priority: .utility) {
-                    let receipts = await session.finishWaiting()
-                    if !receipts.isEmpty { await self.tellOfDeletion(receipts) }
-                }
+                await self.finishWaiting()
                 await session.check()
                 await session.sendWaiting()
                 await self.accessNews.changed()  // the service may have ended their sign-in
@@ -129,7 +125,17 @@ final class KitController {
 
     // MARK: Sign in with Apple
 
-    /// The receipts are forgotten once the note has been seen; until then the next launch asks again.
+    /// Tells the service of sign-outs and asks about deletions, behind everything else, so that a slow card or comment
+    /// never holds back news of a deletion.
+    private func finishWaiting() {
+        let session = session
+        Task.detached(priority: .utility) {
+            let receipts = await session.finishWaiting()
+            if !receipts.isEmpty { await self.tellOfDeletion(receipts) }
+        }
+    }
+
+    /// The receipts are forgotten once the note has been seen; until then every return and launch asks again.
     private func tellOfDeletion(_ receipts: [String]) {
         let session = session
         SentNote.showDeleted(in: window?.windowScene) {
@@ -146,10 +152,15 @@ final class KitController {
         askWhetherRevoked()
     }
 
+    /// An app can stay open for weeks, so this takes up what was left waiting just as a launch does.
     @objc private func cameBack() {
+        let session = session, accessNews = accessNews
         Task {
             await session.cameBack()
             accessNews.changed()
+            finishWaiting()
+            await session.sendWaiting()
+            accessNews.changed()  // the service may have ended their sign-in
         }
     }
 

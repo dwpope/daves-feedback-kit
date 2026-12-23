@@ -92,21 +92,31 @@ enum SentNote {
     }
 
     /// "Your account has been deleted". `told` runs once it has had its full time with the app active.
+    /// Asked for again in the same run it only shows if it hasn't been put up yet, with the newer `told`.
     static func showDeleted(in scene: UIWindowScene?, told: @escaping () -> Void) {
-        guard let scene, deletionTold == nil else { return }
+        guard let scene else { return }
         deletionTold = told
-        apply(line.app(active: scene.activationState == .foregroundActive))
-        let center = NotificationCenter.default
-        for (name, active) in [(UIScene.didActivateNotification, true), (UIScene.willDeactivateNotification, false)] {
-            center.addObserver(forName: name, object: scene, queue: .main) { _ in
-                MainActor.assumeIsolated { apply(line.app(active: active)) }
-            }
-        }
+        watch(scene)
         let note = NoteLine.Note.accountDeleted
         show(note.text, for: note.shownFor, in: scene)
     }
 
     private static var deletionTold: (() -> Void)?
+    private static var watched: (scene: ObjectIdentifier, observers: [any NSObjectProtocol])?
+
+    /// Whether the app is active. A note still waiting follows the app to a new scene.
+    private static func watch(_ scene: UIWindowScene) {
+        apply(line.app(active: scene.activationState == .foregroundActive))
+        guard watched?.scene != ObjectIdentifier(scene) else { return }
+        let center = NotificationCenter.default
+        watched?.observers.forEach(center.removeObserver)
+        let changes = [(UIScene.didActivateNotification, true), (UIScene.willDeactivateNotification, false)]
+        watched = (ObjectIdentifier(scene), changes.map { name, active in
+            center.addObserver(forName: name, object: scene, queue: .main) { _ in
+                MainActor.assumeIsolated { apply(line.app(active: active)) }
+            }
+        })
+    }
 
     /// One of the kit's sheets has opened or closed.
     static func sheet(up: Bool) { apply(line.sheet(up: up)) }
