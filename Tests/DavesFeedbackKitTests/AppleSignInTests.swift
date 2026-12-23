@@ -1,3 +1,4 @@
+import AuthenticationServices
 import CryptoKit
 import Foundation
 import Testing
@@ -20,5 +21,28 @@ struct AppleSignInTests {
         #expect(appleName(PersonNameComponents(givenName: "Sarah")) == "Sarah")
         let both = appleName(PersonNameComponents(givenName: "Sarah", familyName: "Jones"))
         #expect(both?.contains("Sarah") == true && both?.contains("Jones") == true)
+    }
+
+    @Test func eachRequestFindsItsOwnNonceOnce() {
+        var requests = AppleRequests()
+        let first = requests.begin(), second = requests.begin()
+        #expect(first.state != second.state && first.nonce != second.nonce)
+        #expect(requests.answered(state: first.state) == first.nonce)
+        #expect(requests.answered(state: first.state) == nil)
+        #expect(requests.answered(state: "other") == nil && requests.answered(state: nil) == nil)
+        #expect(requests.answered(state: second.state) == second.nonce)
+    }
+
+    @Test func onlyRevokedEndsASignIn() {
+        #expect(endsSignIn(.revoked))
+        for state in [ASAuthorizationAppleIDProvider.CredentialState.authorized, .notFound, .transferred] {
+            #expect(!endsSignIn(state))
+        }
+    }
+
+    @Test func cancellingSaysNothingAndAnythingElseDoes() {
+        #expect(appleProblem(ASAuthorizationError(.canceled), otherwise: "No") == nil)
+        #expect(appleProblem(ASAuthorizationError(.unknown), otherwise: "No") == "No")
+        #expect(appleProblem(URLError(.notConnectedToInternet), otherwise: "No") == "No")
     }
 }

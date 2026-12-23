@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import AuthenticationServices
 import SwiftUI
 import UIKit
 
@@ -9,9 +10,11 @@ struct KitScreen: View {
     /// Where in the window the picture was taken from, so its first frame sits exactly there.
     let takenFrom: CGRect
     let appName: String
-    /// Whether there is a pass, checked as the screen opens.
-    let hasPass: @Sendable () async -> Bool
-    let send: (_ kind: KitComment.Kind, _ text: String, _ pin: KitComment.Pin?) async -> SendOutcome
+    /// What the guest can do here, checked as the screen opens.
+    let session: KitSession
+    let signInWithApple: Bool
+    /// `showing` is what they could do, and as whom, when they tapped Send.
+    let send: (_ kind: KitComment.Kind, _ text: String, _ pin: KitComment.Pin?, _ showing: KitAccess?) async -> SendOutcome
     let close: () -> Void
     /// The screen's own corner radius, if it has a curve.
     let screenCorner: CGFloat?
@@ -19,17 +22,19 @@ struct KitScreen: View {
     let glow: UIImage?
     /// Three-finger taps made while this is open.
     let leaveRequests: LeaveRequests
+    /// Changes to what the guest can do that didn't start on this screen.
+    let accessNews: AccessNews
     /// Reduce Motion: the screen just appears, already framed (no shrink).
     let startsFramed: Bool
 
-    private enum Note { case none, needsJoin, cantYet, notSaved }
-
-    @State private var state = KitScreenState()
-    /// Nil until the pass has been checked.
-    @State private var joined: Bool?
-    @State private var note = Note.none
+    @State private var state: KitScreenState
+    @State private var appleRequests = AppleRequests()
     /// "Discard this comment?" is up.
     @State private var asking = false
+    /// "Signed in as …", with Sign out and Delete my account, is up.
+    @State private var showingAccount = false
+    /// "Delete your account?" is up.
+    @State private var confirmingDelete = false
     /// The shrink into the frame has finished; until then nothing leaves and no pin drops.
     @State private var opened = false
     /// The whole screen's size when it opened, and now (it changes on rotation).
@@ -40,6 +45,8 @@ struct KitScreen: View {
     /// The picture covers the app again: the backdrop goes first, so the last fade never dims the app.
     @State private var grownBack = false
     @FocusState private var typing: Bool
+    /// Apple's button sizes its words from its height, so the height follows the text size.
+    @ScaledMetric private var appleButtonHeight: CGFloat = 50
     /// Shown once the screen's size is known; until then the app itself shows through, unchanged.
     @State private var ready: Bool
     /// False: the picture covers the screen exactly as the app looked. True: stepped back into its frame.
@@ -60,20 +67,24 @@ struct KitScreen: View {
     /// iOS's system blue, not the app's accent colour: white words on it always read clearly.
     static let blue = Color(uiColor: .systemBlue)
 
-    init(image: UIImage, takenFrom: CGRect, appName: String, hasPass: @escaping @Sendable () async -> Bool,
-         send: @escaping (_ kind: KitComment.Kind, _ text: String, _ pin: KitComment.Pin?) async -> SendOutcome,
+    init(image: UIImage, takenFrom: CGRect, appName: String, session: KitSession, signInWithApple: Bool,
+         send: @escaping (_ kind: KitComment.Kind, _ text: String, _ pin: KitComment.Pin?, _ showing: KitAccess?) async
+            -> SendOutcome,
          close: @escaping () -> Void, screenCorner: CGFloat?, glow: UIImage?, leaveRequests: LeaveRequests,
-         startsFramed: Bool) {
+         accessNews: AccessNews, startsFramed: Bool) {
         self.image = image
         self.takenFrom = takenFrom
         self.appName = appName
-        self.hasPass = hasPass
+        self.session = session
+        self.signInWithApple = signInWithApple
         self.send = send
         self.close = close
         self.screenCorner = screenCorner
         self.glow = glow
         self.leaveRequests = leaveRequests
+        self.accessNews = accessNews
         self.startsFramed = startsFramed
+        _state = State(initialValue: KitScreenState(signInWithApple: signInWithApple))
         _ready = State(initialValue: startsFramed)
         _framed = State(initialValue: startsFramed)
     }
@@ -105,6 +116,8 @@ struct KitScreen: View {
                     .allowsHitTesting(framed)
                     .accessibilityHidden(!framed)
                     .zIndex(2)
+                    // Refused while writing: at the largest text, why and the words both need the picture's room.
+                    .layoutPriority(!sideBySide && state.panel == .writing && state.isRefused ? 1 : 0)
             }
         }
         .padding(.top, 8)
@@ -130,15 +143,19 @@ struct KitScreen: View {
         .tint(Self.blue)
         .environment(\.colorScheme, .dark)
         .task {
-            await checkPass()
+            await checkAccess()
+            askService()
         }
         .task {
             // Back from joining in Dave's Feedback: the pass is there now. (A notification, not scenePhase,
             // which a hosting controller outside a SwiftUI scene doesn't reliably update.)
             for await _ in NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification) {
-                await checkPass()
+                await checkAccess()
+                askService()
+                letGoOfApple()
             }
         }
+        .onChange(of: accessNews.count) { Task { await checkAccess() } }
         .task(id: framed) {
             guard framed, !opened else { return }
             if !startsFramed { try? await Task.sleep(for: .seconds(0.35)) }
@@ -153,17 +170,33 @@ struct KitScreen: View {
         } message: {
             Text(KitWords.notSentYet)
         }
+        .alert(KitWords.deleteQuestion, isPresented: $confirmingDelete) {
+            Button(KitWords.deleteMyAccount, role: .destructive) { deleteAccount() }
+            Button(KitWords.cancel, role: .cancel) {}
+        } message: {
+            Text(KitWords.deleteDetail)
+        }
         .onChange(of: state.step) { _, step in
             // Straight to writing: the keyboard comes up and the writing area rises.
             if case .writing = step { typing = true }
+        }
+        .onChange(of: state.panel) { before, now in panelChanged(from: before, to: now) }
+        .onChange(of: state.isRefused) { _, refused in
+            guard refused else { return }
+            // Nothing more to write; without the keyboard there is room to say why.
+            typing = false
+            announce(KitWords.noCommentingHere)
+        }
+        .onChange(of: state.problem) { _, problem in
+            if let problem { announce(problem) }
         }
     }
 
     // MARK: Leaving
 
-    /// ✕ or a three-finger tap. Not before the screen has finished opening, nor twice.
+    /// ✕ or a three-finger tap. Not before the screen has finished opening, nor twice, nor under a question.
     private func leave() {
-        guard opened, leaveRequests.shown, !leaving, !asking else { return }
+        guard opened, leaveRequests.shown, !leaving, !asking, !showingAccount, !confirmingDelete else { return }
         switch state.leaving {
         case .stay: break
         case .ask: asking = true
@@ -215,38 +248,228 @@ struct KitScreen: View {
     private func stepBack() {
         guard area.width > 0 else { return }
         if !ready { ready = true }
-        guard !framed, !leaving, joined != nil else { return }
+        guard !framed, !leaving, state.access != nil else { return }
         DispatchQueue.main.async {
             withAnimation(.easeOut(duration: 0.35)) { framed = true }
         }
     }
 
-    private func checkPass() async {
-        let has = await hasPass()
-        let settle = {
-            joined = has
-            if has, note == .needsJoin { note = .none }
-        }
-        // Already framed (back from joining, say): the change cross-fades, or under Reduce Motion simply appears.
-        // Not yet framed: it goes with the step back.
-        if framed, !reduceMotion, joined != has {
-            withAnimation(.easeOut(duration: 0.3), settle)
-        } else {
-            settle()
-        }
+    /// From what is on the phone, so nothing waits for the network.
+    private func checkAccess() async {
+        let now = await session.access()
+        change { $0.accessChanged(now) }
         stepBack()
+    }
+
+    /// Asks the service too, and shows the answer when it comes. Not without the setting: kit 1.1 doesn't ask here.
+    private func askService() {
+        guard signInWithApple else { return }
+        Task {
+            let now = await session.check()
+            change { $0.accessChanged(now) }
+        }
+    }
+
+    /// Already framed (back from joining, say): a new panel cross-fades, or under Reduce Motion simply appears.
+    /// Not yet framed: it goes with the step back.
+    private func change(_ change: (inout KitScreenState) -> Void) {
+        var next = state
+        change(&next)
+        if framed, !reduceMotion, next.panel != state.panel {
+            withAnimation(.easeOut(duration: 0.3)) { state = next }
+        } else {
+            state = next
+        }
+    }
+
+    private func panelChanged(from before: KitScreenState.Panel, to now: KitScreenState.Panel) {
+        switch now {
+        // Joined: back to the words, unless they are on the way out.
+        case .writing where before == .join(apple: true) && !leaving && !asking: typing = true
+        case .deletionAsked(let date): announce(KitWords.deletionAsked(by: date))
+        default: break
+        }
+    }
+
+    /// Said aloud too, for someone who can't see the panel change.
+    private func announce(_ words: String) {
+        AccessibilityNotification.Announcement(words).post()
+    }
+
+    // MARK: Apple
+
+    private var joinWithApple: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ZStack {
+                // Always the same button in the same style, hidden and not removed while joining: a new one would never
+                // hear the answer to the old one's request, and Apple gives the name only once.
+                SignInWithAppleButton(.signIn) { request in
+                    askedApple()
+                    let started = appleRequests.begin()
+                    request.requestedScopes = [.fullName]
+                    request.state = started.state
+                    request.nonce = started.nonce.hashed
+                } onCompletion: { appleAnswered($0) }
+                    .signInWithAppleButtonStyle(.white)
+                    // Apple's button goes no wider than this.
+                    .frame(maxWidth: 375)
+                    .opacity(state.work == .joining ? 0 : 1)
+                    .disabled(state.work == .joining || state.work == .deleting)
+                    .allowsHitTesting(state.work == nil)
+                    .accessibilityHidden(state.work == .joining)
+                if state.work == .joining { ProgressView().tint(.white) }
+            }
+            .frame(height: min(max(appleButtonHeight, 44), 88))
+            .frame(maxWidth: .infinity)
+            problemWords
+            Text(KitWords.signInNote)
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.85))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func askedApple() { _ = state.askApple() }
+
+    /// Back in the app, Apple's answer comes at once or not at all. Without one, ✕ and the button must work again.
+    private func letGoOfApple() {
+        guard state.work == .askingApple else { return }
+        let ask = state.asks
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            state.stopWaitingForApple(ask)
+            await checkAccess()
+        }
+    }
+
+    private func appleAnswered(_ result: Result<ASAuthorization, any Error>) {
+        let credential = (try? result.get())?.credential as? ASAuthorizationAppleIDCredential
+        let nonce = appleRequests.answered(state: credential?.state)
+        guard let credential else {
+            var problem: String? = KitWords.signInFailed
+            if case .failure(let error) = result { problem = appleProblem(error, otherwise: KitWords.signInFailed) }
+            state.appleAnswered(problem: problem)
+            Task { await checkAccess() }  // anything that changed under Apple's sheet
+            return
+        }
+        guard let proof = nonce.flatMap({ AppleProof(credential, nonce: $0) }), state.startJoining() else {
+            state.appleAnswered(problem: KitWords.signInFailed)
+            let (name, user) = (appleName(credential.fullName), credential.user)
+            Task { await session.keepName(name, appleUser: user) }
+            return
+        }
+        // Carries on if the screen is closed meanwhile.
+        Task { [session, accessNews] in
+            let result = await session.join(proof, deviceName: UIDevice.current.name)
+            let now = await session.access()
+            change { $0.joinFinished(result, access: now) }
+            accessNews.changed()
+            await session.sendWaiting()
+        }
+    }
+
+    // MARK: Refused, signed in, and deleting
+
+    private var refused: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(KitWords.noCommentingHere)
+                .foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+            if state.work == nil {
+                Button { confirmingDelete = true } label: {
+                    Text(KitWords.deleteMyAccount)
+                        .font(.subheadline)
+                        .multilineTextAlignment(.leading)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+            } else {
+                ProgressView().tint(.white).frame(minWidth: 44, minHeight: 44)
+            }
+            problemWords
+        }
+    }
+
+    /// Under Comment and Idea. White, not blue: it sits on the glow, which can be any colour.
+    private func signedIn(as name: String?) -> some View {
+        VStack(spacing: 4) {
+            if state.work != nil {
+                ProgressView().tint(.white).frame(minHeight: 44)
+            } else if let name {
+                Button { showingAccount = true } label: {
+                    HStack(spacing: 4) {
+                        Text(KitWords.signedInAs(name)).lineLimit(1).truncationMode(.tail)
+                        Image(systemName: "chevron.up.chevron.down").imageScale(.small).accessibilityHidden(true)
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.white)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .confirmationDialog(KitWords.signedInAs(name), isPresented: $showingAccount, titleVisibility: .visible) {
+                    Button(KitWords.signOut) { signOut() }
+                    Button(KitWords.deleteMyAccount, role: .destructive) { confirmingDelete = true }
+                }
+                .onDisappear { showingAccount = false }
+            }
+            problemWords.multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 16)
+    }
+
+    @ViewBuilder
+    private var problemWords: some View {
+        if let problem = state.problem {
+            Text(problem).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func signOut() {
+        Task {
+            // The service is told behind this.
+            await session.startSigningOut()
+            await checkAccess()
+        }
+    }
+
+    private func deleteAccount() {
+        if state.deletesWithOwnSignIn {
+            delete { await $0.delete() }
+        } else if let window = KitController.keyWindow(), state.askApple() != nil {
+            AppleAsk.run(over: window) { answer in
+                switch answer {
+                case .success(let proof):
+                    delete { await $0.delete(with: proof) }
+                case .failure(let error):
+                    state.appleAnswered(problem: appleProblem(error, otherwise: KitWords.deleteFailed))
+                    Task { await checkAccess() }
+                }
+            }
+        }
+    }
+
+    /// Carries on if the screen is closed meanwhile.
+    private func delete(_ ask: @escaping @Sendable (KitSession) async -> DeleteResult) {
+        guard state.startDeleting() else { return }
+        Task { [session, accessNews] in
+            let result = await ask(session)
+            let now = await session.access()
+            change { $0.deleteFinished(result, access: now) }
+            accessNews.changed()
+        }
     }
 
     // MARK: Top bar
 
     /// Choosing, or not joined: ✕ on the left. Writing: ‹ on the left and ✕ still on the right.
     private var topBar: some View {
-        let writing = joined != false && state.step != .choosing
+        let writing = state.showsBack
         return HStack(spacing: 8) {
             if writing {
                 roundButton("chevron.left", label: KitWords.back) {
                     typing = false
-                    note = .none
                     state.back()
                 }
                 .disabled(state.sending)
@@ -256,7 +479,7 @@ struct KitScreen: View {
             Spacer(minLength: 0)
             if let title = state.title(appName: appName) {
                 Text(title).font(.headline).lineLimit(1).foregroundStyle(.white)
-            } else if state.step == .writing(.comment) {
+            } else if state.showsPointHint {
                 Text(KitWords.pointHint).font(.subheadline).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
             }
             Spacer(minLength: 0)
@@ -301,10 +524,9 @@ struct KitScreen: View {
             .overlay {
                 GeometryReader { geo in
                     ZStack(alignment: .topLeading) {
-                        if opened, !leaving, joined == true, state.step != .writing(.idea) {
+                        if opened, !leaving, state.takesTaps {
                             PictureTap { at in
                                 guard let pin = KitGeometry.pin(at: at, in: geo.size) else { return }
-                                note = state.step == .choosing ? .none : note
                                 state.tap(at: pin)
                             }
                         }
@@ -318,7 +540,7 @@ struct KitScreen: View {
                 }
             }
             .shadow(color: .black.opacity(framed ? 0.5 : 0), radius: 20, y: 12)
-            .opacity(joined == false && framed ? 0.55 : 1)
+            .opacity(state.dimsPicture && framed ? 0.55 : 1)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(KitWords.picture)
     }
@@ -327,16 +549,33 @@ struct KitScreen: View {
 
     @ViewBuilder
     private var controls: some View {
-        switch (joined, state.step) {
-        case (false, _):
+        switch state.panel {
+        case .join(apple: false):
             panel { joinPrompt }
-        case (_, .choosing):
-            choices
-                .opacity(joined == nil ? 0 : 1)
-                .disabled(joined == nil)
-                .accessibilityHidden(joined == nil)
-                .padding(.bottom, 12)
-        case (_, .writing):
+        case .join(apple: true):
+            panel { FitOrScroll { joinWithApple } }
+        case .refused:
+            panel { FitOrScroll { refused } }
+        case .deletionAsked(let date):
+            panel {
+                FitOrScroll {
+                    Text(KitWords.deletionAsked(by: date))
+                        .foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        case .waiting, .choosing:
+            VStack(spacing: 4) {
+                choices
+                    .opacity(state.access == nil ? 0 : 1)
+                    .disabled(state.access == nil || !state.canChoose)
+                    .accessibilityHidden(state.access == nil)
+                if state.signedInAs != nil || state.problem != nil {
+                    FitOrScroll { signedIn(as: state.signedInAs) }
+                }
+            }
+            .padding(.bottom, 12)
+        case .writing:
             panel { compose }
         }
     }
@@ -366,7 +605,6 @@ struct KitScreen: View {
     }
 
     private func start(_ kind: KitComment.Kind) {
-        note = .none
         state.choose(kind)
     }
 
@@ -386,7 +624,8 @@ struct KitScreen: View {
 
     @ViewBuilder
     private var compose: some View {
-        switch note {
+        if state.isRefused { FitOrScroll { refused } }
+        switch state.note {
         case .none: EmptyView()
         case .needsJoin: joinPrompt
         case .cantYet: Text(KitWords.cantCommentYet).foregroundStyle(.secondary)
@@ -428,14 +667,10 @@ struct KitScreen: View {
         guard state.canSend, case .writing(let kind) = state.step else { return }
         typing = false
         state.sending = true
-        let outcome = await send(kind, state.text, state.pinToSend)
-        state.sendFinished(outcome)
-        switch outcome {
-        case .sent: break  // the screen is closing
-        case .needsJoin: note = .needsJoin
-        case .noBuild: note = .cantYet
-        case .notSaved: note = .notSaved
-        }
+        let outcome = await send(kind, state.text, state.pinToSend, state.access)
+        guard signInWithApple else { return state.sendFinished(outcome) }
+        let now = await session.access()
+        change { $0.sendFinished(outcome, access: now) }
     }
 
     /// Dave's Feedback by its own link; if it isn't on the phone, its TestFlight page.
@@ -455,6 +690,31 @@ final class LeaveRequests {
     /// UIKit has finished presenting the screen. A dismissal asked for sooner could be ignored, and never asked again.
     @ObservationIgnored var shown = false
     func add() { count += 1 }
+}
+
+/// Tells the open screen to look again at what the guest can do: they came back to the app, a join they left running
+/// has finished, or iOS or the service has ended their sign-in.
+@MainActor
+@Observable
+final class AccessNews {
+    private(set) var count = 0
+    func changed() { count += 1 }
+}
+
+/// As tall as its content. Where there is less room than that (the largest text), it scrolls.
+private struct FitOrScroll<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var height: CGFloat = 0
+
+    var body: some View {
+        ScrollView {
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: height)
+    }
 }
 
 /// A one-finger tap that gives way to the kit's three-finger tap, so leaving never drops or moves the pin.

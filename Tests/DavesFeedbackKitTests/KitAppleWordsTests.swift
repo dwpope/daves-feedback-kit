@@ -15,6 +15,7 @@ struct KitAppleWordsTests {
         #expect(KitWords.signOut == "Sign out")
         #expect(KitWords.deleteMyAccount == "Delete my account")
         #expect(KitWords.deleteQuestion == "Delete your account?")
+        #expect(KitWords.cancel == "Cancel")
         #expect(KitWords.deleteDetail
             == "I'll delete everything you've sent me, in all my apps, within 14 days. You can't undo this.")
         #expect(KitWords.accountDeleted == "Your account has been deleted")

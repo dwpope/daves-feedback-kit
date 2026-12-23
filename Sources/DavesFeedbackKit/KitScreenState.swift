@@ -10,28 +10,57 @@ enum SendOutcome: Sendable {
     case noBuild
     /// It could not be written to the phone. The screen stays open.
     case notSaved
+    /// Dave has closed this app to them. Nothing was saved; the screen stays open with Send off.
+    case refused
 }
 
-/// What the three-finger screen is doing: choosing Comment or Idea, then writing one.
-/// The words and the pin are kept going back and forth, so nothing typed is lost by a change of mind.
+/// What the three-finger screen is doing: choosing Comment or Idea, then writing one, or joining first.
+/// The words and the pin are kept going back and forth, so nothing typed is lost by a change of mind or by a join.
 struct KitScreenState: Equatable, Sendable {
     enum Step: Equatable, Sendable { case choosing, writing(KitComment.Kind) }
 
+    /// What the guest is told above the words they are writing.
+    enum Note: Equatable, Sendable { case none, needsJoin, cantYet, notSaved }
+
+    /// Something of theirs under way with Apple or the service. Only one at a time.
+    enum Work: Equatable, Sendable { case askingApple, joining, deleting }
+
+    let signInWithApple: Bool
     var step: Step = .choosing
     var text = ""
     var pin: KitComment.Pin?
     var sending = false
     /// What was chosen last, kept after going back, so "Discard this idea?" names the right thing.
     private(set) var kind: KitComment.Kind = .comment
+    private(set) var note = Note.none
+    /// Nil until it has been checked.
+    private(set) var access: KitAccess?
+    private(set) var work: Work?
+    /// Why a join or a delete didn't work, in the kit's words.
+    private(set) var problem: String?
+    private(set) var deletesBy: Date?
+    /// Counts the times Apple was asked, so an old wait never ends a newer one.
+    private(set) var asks = 0
+
+    init(signInWithApple: Bool = false) { self.signInWithApple = signInWithApple }
+
+    // MARK: Choosing and writing
 
     mutating func choose(_ kind: KitComment.Kind) {
+        guard canChoose else { return }
         self.kind = kind
         step = .writing(kind)
+        note = .none
+        problem = nil
     }
+
+    /// Not while an account is being deleted: the comment would go with it.
+    var canChoose: Bool { work == nil }
 
     /// Back to the two choices; the words and the pin stay.
     mutating func back() {
         step = .choosing
+        note = .none
     }
 
     /// Drops or moves the pin. Tapping the picture before choosing starts a comment there.
@@ -44,30 +73,168 @@ struct KitScreenState: Equatable, Sendable {
     }
 
     var canSend: Bool {
-        guard case .writing = step, !sending else { return false }
-        return hasWords
+        guard case .writing = step, !sending, work == nil else { return false }
+        switch access {
+        case .refused, .join(apple: true): return false
+        case .join(apple: false), .ready, nil: return hasWords
+        }
     }
 
     private var hasWords: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
+    // MARK: Leaving
+
     enum Leaving: Equatable, Sendable { case stay, ask, close }
 
     /// What ✕ or a three-finger tap does now. Typed words are never thrown away without asking;
-    /// a pin alone is one tap to put back, so it goes quietly.
+    /// a pin alone is one tap to put back, so it goes quietly. Once their account is to be deleted, words can't be sent.
     var leaving: Leaving {
         guard canClose else { return .stay }
-        return hasWords ? .ask : .close
+        return hasWords && deletesBy == nil ? .ask : .close
     }
+
+    /// Not mid-send: a cancelled comment must never go anyway. Nor while Apple's sheet is up, or its answer would be lost.
+    /// A join or a delete already on its way finishes without the screen.
+    var canClose: Bool { !sending && work != .askingApple }
+
+    // MARK: Sending
 
     /// Sent: the screen is closing, so Send, ✕ and ‹ stay off (a second tap must never send it twice).
-    /// Anything else: the screen stays, and the guest can try again.
-    mutating func sendFinished(_ outcome: SendOutcome) {
+    /// Anything else: the screen stays, and the guest can try again unless they are refused.
+    /// With Sign in with Apple, `now` is what they can do since.
+    mutating func sendFinished(_ outcome: SendOutcome, access now: KitAccess? = nil) {
         if case .sent = outcome { return }
         sending = false
+        if let now { accessChanged(now) } else if case .refused = outcome { access = .refused }
+        switch outcome {
+        case .sent: break
+        case .noBuild: note = .cantYet
+        case .notSaved: note = .notSaved
+        case .needsJoin where !signInWithApple: note = .needsJoin
+        case .needsJoin, .refused:
+            // Usually there is a panel to say why. When there isn't, Send must not seem to have done nothing.
+            if case .ready = access { note = .notSaved } else { note = .none }
+        }
     }
 
-    /// Not mid-send: a cancelled comment must never go anyway.
-    var canClose: Bool { !sending }
+    // MARK: Whether they can comment
+
+    /// With Sign in with Apple it holds still while something is under way, so that Apple's button is never taken away
+    /// before its answer; whatever finishes brings what is true by then.
+    mutating func accessChanged(_ now: KitAccess) {
+        if signInWithApple, sending || work != nil { return }
+        if access != now { problem = nil }
+        access = now
+        if case .ready = now, note == .needsJoin { note = .none }
+    }
+
+    var isRefused: Bool { access == .refused }
+
+    // MARK: Apple, joining and deleting
+
+    /// Apple's sheet is on its way. Nil when something else is under way; otherwise a number for `stopWaitingForApple`.
+    mutating func askApple() -> Int? {
+        guard work == nil, !sending else { return nil }
+        work = .askingApple
+        problem = nil
+        asks += 1
+        return asks
+    }
+
+    /// The guest is back in the app and Apple has said nothing: ✕ and the button must work again.
+    mutating func stopWaitingForApple(_ ask: Int) {
+        if ask == asks, work == .askingApple { work = nil }
+    }
+
+    /// Apple gave no sign-in.
+    mutating func appleAnswered(problem: String?) {
+        guard work == nil || work == .askingApple else { return }
+        work = nil
+        self.problem = problem
+    }
+
+    /// False when it must not start, because another is under way.
+    mutating func startJoining() -> Bool { start(.joining) }
+    mutating func startDeleting() -> Bool { start(.deleting) }
+
+    private mutating func start(_ new: Work) -> Bool {
+        guard !sending, work == nil || work == .askingApple else { return false }
+        work = new
+        problem = nil
+        return true
+    }
+
+    /// `now` is what they can do since: a join can count although its answer was lost.
+    mutating func joinFinished(_ result: JoinResult, access now: KitAccess) {
+        work = nil
+        accessChanged(now)
+        guard case .join = now else { return }
+        switch result {
+        case .joined: break
+        case .refused: problem = KitWords.noCommentingHere
+        case .offline: problem = KitWords.signInOffline
+        case .failed: problem = KitWords.signInFailed
+        }
+    }
+
+    mutating func deleteFinished(_ result: DeleteResult, access now: KitAccess) {
+        work = nil
+        accessChanged(now)
+        switch result {
+        case .asked(let date): deletesBy = date
+        case .noAccount: problem = KitWords.nothingToDelete
+        case .failed: problem = KitWords.deleteFailed
+        }
+    }
+
+    /// Someone signed in here deletes with that sign-in; anyone else has to show Apple who they are.
+    var deletesWithOwnSignIn: Bool {
+        if case .ready = access { true } else { false }
+    }
+
+    // MARK: What shows
+
+    enum Panel: Equatable, Sendable {
+        /// Not known yet.
+        case waiting
+        /// Refused while writing stays here, so the words stay in view.
+        case choosing, writing
+        case join(apple: Bool)
+        case refused
+        case deletionAsked(by: Date)
+    }
+
+    var panel: Panel {
+        if let deletesBy { return .deletionAsked(by: deletesBy) }
+        switch access {
+        case .join(let apple): return .join(apple: apple)
+        case .refused: return step == .choosing ? .refused : .writing
+        case .ready: return step == .choosing ? .choosing : .writing
+        case nil: return step == .choosing ? .waiting : .writing
+        }
+    }
+
+    /// The name for "Signed in as", which only shows while choosing.
+    var signedInAs: String? {
+        guard panel == .choosing, case .ready(let name) = access else { return nil }
+        return name
+    }
+
+    /// ‹, back to Comment and Idea. Someone refused has nothing to go back to.
+    var showsBack: Bool { panel == .writing && !isRefused }
+
+    var takesTaps: Bool {
+        guard case .ready = access, work == nil, deletesBy == nil else { return false }
+        return step != .writing(.idea)
+    }
+
+    /// With nothing to point at it on, the picture steps back.
+    var dimsPicture: Bool {
+        switch panel {
+        case .join, .refused, .deletionAsked: true
+        case .waiting, .choosing, .writing: isRefused
+        }
+    }
 
     /// An idea is about the app, not a spot on the screen, so it never carries a pin.
     var pinToSend: KitComment.Pin? {
@@ -75,6 +242,11 @@ struct KitScreenState: Equatable, Sendable {
     }
 
     func title(appName: String) -> String? {
-        step == .writing(.idea) ? KitWords.ideaFor(appName) : nil
+        step == .writing(.idea) && !hidesTopWords ? KitWords.ideaFor(appName) : nil
     }
+
+    var showsPointHint: Bool { step == .writing(.comment) && !hidesTopWords && !isRefused }
+
+    /// The Apple and deletion panels take over the screen; the words wait behind them.
+    private var hidesTopWords: Bool { deletesBy != nil || access == .join(apple: true) }
 }

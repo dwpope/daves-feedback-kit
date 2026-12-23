@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import DavesFeedbackKit
 
@@ -77,5 +78,227 @@ struct KitScreenStateTests {
         #expect(s.leaving == .stay)
         s.sendFinished(.sent)
         #expect(s.leaving == .stay)
+    }
+
+    // MARK: Without the Apple setting, as in kit 1.1
+
+    @Test func withoutThePassItAsksThemToJoinInDavesFeedback() {
+        var s = KitScreenState()
+        #expect(s.panel == .waiting && !s.takesTaps && !s.dimsPicture)
+        s.accessChanged(.join(apple: false))
+        #expect(s.panel == .join(apple: false) && !s.takesTaps && s.dimsPicture && s.leaving == .close)
+        s.accessChanged(.ready(signedInAs: nil))
+        #expect(s.panel == .choosing && s.takesTaps && !s.dimsPicture && s.signedInAs == nil)
+    }
+
+    @Test func aSendWithNoPassSaysSoOverTheWordsUntilTheyJoin() {
+        var s = KitScreenState(); s.accessChanged(.ready(signedInAs: nil)); s.choose(.comment); s.text = "Hi"
+        s.sending = true; s.sendFinished(.needsJoin)
+        #expect(s.panel == .writing && s.note == .needsJoin && s.canSend)
+        s.accessChanged(.ready(signedInAs: nil))
+        #expect(s.note == .none && s.text == "Hi")
+    }
+
+    @Test func aChangeCountsEvenMidSendWithoutTheSetting() {
+        var s = KitScreenState(); s.accessChanged(.ready(signedInAs: nil)); s.choose(.comment); s.sending = true
+        s.accessChanged(.join(apple: false))
+        #expect(s.panel == .join(apple: false))
+    }
+
+    // MARK: Sign in with Apple
+
+    private static let sarah = KitAccess.ready(signedInAs: "Sarah")
+
+    private static func apple(_ access: KitAccess = sarah) -> KitScreenState {
+        var s = KitScreenState(signInWithApple: true)
+        s.accessChanged(access)
+        return s
+    }
+
+    /// A pinned comment, and then the sign-in is gone.
+    private static func writtenThenSignedOut() -> KitScreenState {
+        var s = apple(); s.tap(at: .init(x: 0.2, y: 0.3)); s.text = "Too bright"
+        s.accessChanged(.join(apple: true))
+        return s
+    }
+
+    @Test func wordsPinAndStepSurviveJoining() {
+        var s = Self.writtenThenSignedOut()
+        #expect(s.panel == .join(apple: true) && !s.canSend && !s.takesTaps)
+        #expect(s.askApple() != nil); #expect(s.startJoining() == true)
+        #expect(s.panel == .join(apple: true))
+        s.joinFinished(.joined, access: Self.sarah)
+        #expect(s.panel == .writing && s.step == .writing(.comment) && s.canSend && s.work == nil)
+        #expect(s.text == "Too bright" && s.pinToSend == .init(x: 0.2, y: 0.3))
+    }
+
+    @Test func joiningBeforeChoosingGoesToCommentAndIdea() {
+        var s = Self.apple(.join(apple: true))
+        #expect(s.startJoining() == true)
+        s.joinFinished(.joined, access: Self.sarah)
+        #expect(s.panel == .choosing && s.signedInAs == "Sarah" && s.takesTaps)
+    }
+
+    @Test(arguments: [(JoinResult.offline, KitWords.signInOffline), (.failed, KitWords.signInFailed)])
+    func aFailedJoinSaysWhyAndKeepsTheWords(result: JoinResult, words: String) {
+        var s = Self.writtenThenSignedOut()
+        _ = s.startJoining(); s.joinFinished(result, access: .join(apple: true))
+        #expect(s.problem == words && s.panel == .join(apple: true) && s.work == nil && s.text == "Too bright")
+        #expect(s.askApple() != nil && s.problem == nil)
+    }
+
+    @Test func aJoinThatFailedButCountsAnywayIsAJoin() {
+        var s = Self.apple(.join(apple: true))
+        _ = s.startJoining(); s.joinFinished(.failed, access: Self.sarah)
+        #expect(s.problem == nil && s.panel == .choosing)
+    }
+
+    @Test func aRefusedJoinShowsTheRefusedPanel() {
+        var s = Self.apple(.join(apple: true))
+        _ = s.startJoining(); s.joinFinished(.refused, access: .refused)
+        #expect(s.panel == .refused && s.problem == nil && !s.takesTaps && s.leaving == .close)
+    }
+
+    @Test func nothingLeavesWhileApplesSheetIsUpButAJoinCanBeLeft() {
+        var s = Self.apple(.join(apple: true))
+        _ = s.askApple()
+        #expect(s.leaving == .stay && !s.canClose && !s.takesTaps)
+        _ = s.startJoining()
+        #expect(s.leaving == .close && s.canClose)
+        s.text = "Hi"
+        #expect(s.leaving == .ask)
+    }
+
+    @Test func cancellingApplesSheetSaysNothing() {
+        var s = Self.apple(.join(apple: true))
+        _ = s.askApple(); s.appleAnswered(problem: nil)
+        #expect(s.work == nil && s.problem == nil && s.canClose)
+        _ = s.askApple(); s.appleAnswered(problem: KitWords.signInFailed)
+        #expect(s.work == nil && s.problem == KitWords.signInFailed)
+    }
+
+    @Test func anotherAnswerFromAppleDoesNotDisturbAJoin() {
+        var s = Self.apple(.join(apple: true))
+        _ = s.startJoining(); s.appleAnswered(problem: KitWords.signInFailed)
+        #expect(s.work == .joining && s.problem == nil)
+        #expect(s.startJoining() == false)
+    }
+
+    @Test func anAskAppleNeverAnswersLetsGoAndNeverEndsALaterOne() throws {
+        var s = Self.apple(.join(apple: true))
+        let asked = s.askApple()
+        let first = try #require(asked)
+        #expect(s.askApple() == nil)
+        s.stopWaitingForApple(first)
+        #expect(s.work == nil && s.canClose)
+        _ = s.askApple(); s.stopWaitingForApple(first)
+        #expect(s.work == .askingApple)
+    }
+
+    /// The Apple button must stay the same button until its request is answered.
+    @Test func nothingChangesThePanelWhileAppleIsAskedOrARequestRuns() {
+        var s = Self.apple(.join(apple: true))
+        _ = s.askApple(); s.accessChanged(Self.sarah)
+        #expect(s.panel == .join(apple: true))
+        _ = s.startJoining(); s.accessChanged(.refused)
+        #expect(s.panel == .join(apple: true))
+        var sending = Self.apple(); sending.choose(.comment); sending.sending = true
+        sending.accessChanged(.join(apple: true))
+        #expect(sending.panel == .writing)
+    }
+
+    @Test func joiningAndDeletingNeverHappenAtOnce() {
+        var s = Self.apple()
+        #expect(s.startDeleting() == true)
+        #expect(!s.startJoining() && s.askApple() == nil && !s.takesTaps && !s.canChoose)
+        s.tap(at: .init(x: 0.5, y: 0.5)); s.choose(.idea)
+        #expect(s.step == .choosing && s.pin == nil)
+        var t = Self.apple(.join(apple: true))
+        _ = t.startJoining()
+        #expect(t.startDeleting() == false)
+    }
+
+    // MARK: Refused
+
+    @Test func aRefusedSendKeepsTheScreenOpenWithSendOff() {
+        var s = Self.apple(); s.choose(.comment); s.text = "Hi"; s.sending = true
+        s.sendFinished(.refused)
+        #expect(!s.sending && !s.canSend && s.isRefused && s.panel == .writing && s.text == "Hi")
+        #expect(!s.showsBack && !s.takesTaps && s.canClose && s.leaving == .ask)
+    }
+
+    @Test func refusedWhileWritingTurnsSendOffUntilTheAppIsOpenedAgain() {
+        var s = Self.apple(); s.choose(.idea); s.text = "Dark mode"
+        s.accessChanged(.refused)
+        #expect(s.panel == .writing && s.isRefused && !s.canSend && s.text == "Dark mode")
+        s.accessChanged(Self.sarah)
+        #expect(s.canSend && s.showsBack)
+    }
+
+    @Test func aSendThatNeedsAJoinShowsApplesPanelAtOnce() {
+        var s = Self.apple(); s.choose(.comment); s.text = "Hi"; s.sending = true
+        s.sendFinished(.needsJoin, access: .join(apple: true))
+        #expect(s.panel == .join(apple: true) && s.note == .none && s.text == "Hi" && !s.sending)
+    }
+
+    /// Someone else's sign-in, or one that can't be read just now: Send must not simply seem to do nothing.
+    @Test(arguments: [SendOutcome.needsJoin, .refused])
+    func aSendThatStoppedThoughTheyAreSignedInSaysSo(outcome: SendOutcome) {
+        var s = Self.apple(); s.choose(.comment); s.text = "Hi"; s.sending = true
+        s.sendFinished(outcome, access: .ready(signedInAs: nil))
+        #expect(s.panel == .writing && s.note == .notSaved && s.canSend)
+    }
+
+    // MARK: Signed in as, and deleting
+
+    @Test func theNameShowsOnlyWhileChoosing() {
+        var s = Self.apple()
+        #expect(s.signedInAs == "Sarah")
+        s.choose(.comment); #expect(s.signedInAs == nil)
+        #expect(Self.apple(.ready(signedInAs: nil)).signedInAs == nil)
+    }
+
+    @Test func aDeletionAskedForStaysOnTheScreenAndClosesWithoutAsking() {
+        var s = Self.apple(); s.choose(.comment); s.text = "Hi"; s.back()
+        #expect(s.deletesWithOwnSignIn && s.startDeleting())
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        s.deleteFinished(.asked(by: date), access: .join(apple: true))
+        #expect(s.panel == .deletionAsked(by: date) && s.leaving == .close && s.work == nil && !s.takesTaps && s.dimsPicture)
+        s.accessChanged(.join(apple: true))
+        #expect(s.panel == .deletionAsked(by: date))
+    }
+
+    @Test(arguments: [(DeleteResult.noAccount, KitWords.nothingToDelete), (.failed, KitWords.deleteFailed)])
+    func aDeleteThatFailedSaysWhy(result: DeleteResult, words: String) {
+        var s = Self.apple(); _ = s.startDeleting()
+        s.deleteFinished(result, access: Self.sarah)
+        #expect(s.problem == words && s.panel == .choosing && s.canChoose)
+        s.accessChanged(Self.sarah)  // the same again, from coming back to the app
+        #expect(s.problem == words)
+        s.choose(.comment)
+        #expect(s.problem == nil)
+    }
+
+    @Test func aFailedDeleteThatFoundTheSignInGoneSaysSoOnTheJoinPanel() {
+        var s = Self.apple(); _ = s.startDeleting()
+        s.deleteFinished(.failed, access: .join(apple: true))
+        #expect(s.panel == .join(apple: true) && s.problem == KitWords.deleteFailed)
+    }
+
+    @Test func fromTheRefusedPanelAppleIsAskedFirst() {
+        var s = Self.apple(.refused)
+        #expect(!s.deletesWithOwnSignIn)
+        #expect(s.askApple() != nil && s.startDeleting())
+        s.deleteFinished(.noAccount, access: .refused)
+        #expect(s.panel == .refused && s.problem == KitWords.nothingToDelete)
+    }
+
+    @Test func theTopBarSaysNothingAboutPointingWhenThePictureTakesNoTaps() {
+        var s = Self.apple(); s.choose(.comment)
+        #expect(s.showsPointHint)
+        s.accessChanged(.join(apple: true))
+        #expect(!s.showsPointHint && !s.showsBack)
+        var idea = Self.apple(); idea.choose(.idea); idea.accessChanged(.join(apple: true))
+        #expect(idea.title(appName: "Aware") == nil)
     }
 }

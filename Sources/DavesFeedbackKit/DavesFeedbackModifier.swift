@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import AuthenticationServices
 import DavesFeedbackShared
 import SwiftUI
 import UIKit
@@ -8,19 +9,22 @@ public extension View {
     /// Lets guests comment from anywhere in the app (three-finger tap, shake, or VoiceOver's "Comment" action),
     /// and shows Dave's card on the first launch of a build or after the card changes.
     /// `siteId` is the site's id that `daves-feedback app add` prints (not a slug). Nothing here waits on the network.
-    func davesFeedback(app siteId: String) -> some View {
-        modifier(DavesFeedbackModifier(siteId: siteId))
+    /// With `signInWithApple`, guests join with Apple's button instead of through Dave's Feedback. The app needs the
+    /// Sign in with Apple capability.
+    func davesFeedback(app siteId: String, signInWithApple: Bool = false) -> some View {
+        modifier(DavesFeedbackModifier(siteId: siteId, signInWithApple: signInWithApple))
     }
 }
 
 struct DavesFeedbackModifier: ViewModifier {
     let siteId: String
+    let signInWithApple: Bool
 
     func body(content: Content) -> some View {
         content
-            .background(KitAnchor(kit: KitController.for(siteId)))
+            .background(KitAnchor(kit: KitController.for(siteId, signInWithApple: signInWithApple)))
             .accessibilityAction(named: Text(KitWords.commentAction)) {
-                KitController.for(siteId).trigger()
+                KitController.for(siteId, signInWithApple: signInWithApple).trigger()
             }
     }
 }
@@ -29,15 +33,19 @@ struct DavesFeedbackModifier: ViewModifier {
 @MainActor
 final class KitController {
     private static var all: [String: KitController] = [:]
-    static func `for`(_ siteId: String) -> KitController {
+    static func `for`(_ siteId: String, signInWithApple: Bool) -> KitController {
         if let kit = all[siteId] { return kit }
-        let kit = KitController(siteId: siteId)
+        let kit = KitController(siteId: siteId, signInWithApple: signInWithApple)
         all[siteId] = kit
         return kit
     }
 
     let siteId: String
+    private let signInWithApple: Bool
     private let store: any SharedStoring
+    /// The app's own sign-in. Only the session writes to it, and nothing reads it without `signInWithApple`.
+    private let own: any OwnStoring
+    private let session: KitSession
     private let client: KitClient
     private let outbox: KitOutbox
     private let log = Logger(subsystem: "DavesFeedbackKit", category: "kit")
@@ -46,16 +54,26 @@ final class KitController {
     private weak var window: UIWindow?
     /// The open three-finger screen's way of hearing the next three-finger tap; nil when it isn't open.
     private var leaveRequests: LeaveRequests?
+    private let accessNews = AccessNews()
     /// Asked to take first responder again after a kit sheet closes, so shake keeps working.
     var reclaimFocus: (() -> Void)?
 
-    private init(siteId: String) {
+    private init(siteId: String, signInWithApple: Bool) {
         self.siteId = siteId
+        self.signInWithApple = signInWithApple
         let store = KeychainSharedStore()
         self.store = store
         self.client = KitClient(pass: { store.pass() })
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        self.outbox = KitOutbox(folder: support.appending(path: "DavesFeedbackKit/outbox"), client: client)
+        let own = KeychainOwnStore()
+        self.own = own
+        let passes = KitPasses(own: own, shared: store, signInWithApple: signInWithApple)
+        // Without the setting the outbox uses the client's own pass, as in kit 1.1.
+        let token: (@Sendable (String?) -> String?)? = signInWithApple ? { @Sendable in passes.token(for: $0) } : nil
+        let outbox = KitOutbox(folder: support.appending(path: "DavesFeedbackKit/outbox"), client: client, token: token)
+        self.outbox = outbox
+        self.session = KitSession(siteId: siteId, own: own, shared: store, client: client, outbox: outbox,
+                                  signInWithApple: signInWithApple)
     }
 
     private static var installedBuild: String {
@@ -71,7 +89,9 @@ final class KitController {
         self.window = window
         guard !started else { return }
         started = true
+        if signInWithApple { watchSignIn() }
         let siteId = siteId, store = store, client = client, outbox = outbox
+        let session = session, signInWithApple = signInWithApple
         let build = Self.installedBuild
         let seen = (UserDefaults.standard.data(forKey: seenKey)).flatMap { try? JSONDecoder().decode(SeenMark.self, from: $0) }
         Task.detached(priority: .utility) {
@@ -82,6 +102,12 @@ final class KitController {
                 await self.showWelcome(welcome, mark: mark)
             }
             // A card that arrives now shows on the next launch.
+            if signInWithApple {
+                await session.check()
+                let deleted = await session.finishWaiting()
+                await self.finishedWaiting(accountDeleted: deleted)
+                return
+            }
             do {
                 let fresh = try await client.fetchCard(siteId: siteId)
                 store.setCard(fresh, siteId: siteId)
@@ -92,10 +118,54 @@ final class KitController {
         }
     }
 
+    // MARK: Sign in with Apple
+
+    private func finishedWaiting(accountDeleted: Bool) {
+        accessNews.changed()  // the service may have ended their sign-in
+        guard accountDeleted else { return }
+        let note = NoteLine.Note.accountDeleted
+        SentNote.show(note.text, for: note.shownFor, in: window?.windowScene)
+    }
+
+    /// Hears that the app has been opened again, and that someone has stopped using their Apple ID with it.
+    private func watchSignIn() {
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(cameBack), name: UIApplication.willEnterForegroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(appleRevoked),
+                           name: ASAuthorizationAppleIDProvider.credentialRevokedNotification, object: nil)
+        askWhetherRevoked()
+    }
+
+    @objc private func cameBack() {
+        Task {
+            await session.cameBack()
+            accessNews.changed()
+        }
+    }
+
+    /// iOS may post it from any thread.
+    @objc private nonisolated func appleRevoked() {
+        Task { @MainActor in askWhetherRevoked() }
+    }
+
+    private func askWhetherRevoked() {
+        let own = own, session = session
+        Task.detached(priority: .utility) {
+            guard let account = try? own.account(),
+                  let state = try? await ASAuthorizationAppleIDProvider().credentialState(forUserID: account.appleUser),
+                  endsSignIn(state) else { return }
+            await session.appleRevoked(appleUser: account.appleUser)
+            await self.accessNews.changed()
+        }
+    }
+
+    // MARK: The welcome card
+
     private func showWelcome(_ welcome: Welcome, mark: SeenMark) {
         // With the three-finger screen already up, the card waits for the next launch (it isn't marked seen).
         guard let window, !guardian.isSheetUp else { return }
         guardian.sheetOpened()
+        SentNote.sheet(up: true)
         let link = SheetLink()
         let card = WelcomeCard(welcome: welcome) { link.controller?.dismiss(animated: true) }
         let hosting = KitSheetController(rootView: card) { [weak self] in self?.sheetClosed() }
@@ -128,11 +198,11 @@ final class KitController {
     func trigger() {
         guard let window = window ?? Self.keyWindow() else { return }
         guard guardian.take(at: Date()) else { return }
+        SentNote.sheet(up: true)
         // The picture is taken before anything of the kit's is on screen.
         guard let capture = CaptureWindow.capture(window) else { guardian.sheetClosed(); return }
         let image = capture.image
         let link = SheetLink()
-        let store = store
         // Reduce Motion: no shrink; the framed screen fades in.
         let stillScreen = UIAccessibility.isReduceMotionEnabled
         let insets = window.safeAreaInsets
@@ -141,10 +211,11 @@ final class KitController {
             image: image,
             takenFrom: capture.frame,
             appName: Self.appName,
-            hasPass: { await Task.detached { store.pass() != nil }.value },
-            send: { [weak self] kind, text, pin in
+            session: session,
+            signInWithApple: signInWithApple,
+            send: { [weak self] kind, text, pin, showing in
                 guard let self else { return .noBuild }
-                let outcome = await self.send(kind: kind, text: text, pin: pin, image: image)
+                let outcome = await self.send(kind: kind, text: text, pin: pin, image: image, showing: showing)
                 if case .sent = outcome {
                     // Saved on the phone (sent now or queued offline): say so once the screen has gone.
                     let scene = window.windowScene
@@ -164,6 +235,7 @@ final class KitController {
             screenCorner: KitGeometry.screenCorner(largestInset: max(insets.top, insets.bottom, insets.left, insets.right)),
             glow: KitGlow.image(from: image),
             leaveRequests: requests,
+            accessNews: accessNews,
             startsFramed: stillScreen
         )
         let hosting = KitSheetController(rootView: screen) { [weak self] in self?.sheetClosed() }
@@ -194,7 +266,9 @@ final class KitController {
     }
 
     /// The picture always goes with it.
-    private func send(kind: KitComment.Kind, text: String, pin: KitComment.Pin?, image: UIImage) async -> SendOutcome {
+    private func send(kind: KitComment.Kind, text: String, pin: KitComment.Pin?, image: UIImage,
+                      showing: KitAccess?) async -> SendOutcome {
+        if signInWithApple { return await send(kind: kind, text: text, pin: pin, image: image, as: showing) }
         let store = store, client = client, siteId = siteId
         guard await Task.detached(operation: { store.pass() != nil }).value else { return .needsJoin }
         var buildId = await Task.detached(operation: { store.card(siteId: siteId)?.latestBuildId }).value
@@ -208,10 +282,7 @@ final class KitController {
             }
         }
         guard let buildId else { return .noBuild }
-        let comment = KitComment(
-            id: UUID().uuidString.lowercased(), siteId: siteId, buildId: buildId, appBuild: Self.installedBuild,
-            text: text.trimmingCharacters(in: .whitespacesAndNewlines), pin: pin, device: Self.device,
-            createdAt: Self.timestamp(Date()), kind: kind)
+        let comment = comment(kind: kind, text: text, pin: pin, buildId: buildId, sender: nil)
         let jpeg = await Task.detached { CaptureWindow.jpeg(image) }.value
         let outbox = outbox
         // On disk first; the screen closes; sending carries on behind it. Not saved: the screen stays, words and all.
@@ -221,6 +292,39 @@ final class KitController {
         }
         Task.detached(priority: .utility) { await outbox.flush() }
         return .sent
+    }
+
+    /// The same with Sign in with Apple: the service is asked first, and the comment is marked with who wrote it.
+    private func send(kind: KitComment.Kind, text: String, pin: KitComment.Pin?, image: UIImage,
+                      as showing: KitAccess?) async -> SendOutcome {
+        guard let showing else { return .needsJoin }
+        // Made first, so the comment is saved the moment it may be.
+        let jpeg = await Task.detached { CaptureWindow.jpeg(image) }.value
+        switch await session.readyToSend(showing: showing) {
+        case .refused: return .refused
+        case .needsJoin: return .needsJoin
+        case .noBuild: return .noBuild
+        case .ready(let sender, let buildId):
+            let comment = comment(kind: kind, text: text, pin: pin, buildId: buildId, sender: sender)
+            guard await outbox.save(comment, jpeg: jpeg) else {
+                log.error("A comment could not be saved")
+                return .notSaved
+            }
+            let session = session, accessNews = accessNews
+            Task.detached(priority: .utility) {
+                await session.sendWaiting()
+                await accessNews.changed()
+            }
+            return .sent
+        }
+    }
+
+    private func comment(kind: KitComment.Kind, text: String, pin: KitComment.Pin?, buildId: String,
+                         sender: String?) -> KitComment {
+        KitComment(
+            id: UUID().uuidString.lowercased(), siteId: siteId, buildId: buildId, appBuild: Self.installedBuild,
+            text: text.trimmingCharacters(in: .whitespacesAndNewlines), pin: pin, device: Self.device,
+            createdAt: Self.timestamp(Date()), kind: kind, sender: sender)
     }
 
     /// The card, or nil after `seconds` (the result is then nil, not a failure).
@@ -246,6 +350,7 @@ final class KitController {
     private func sheetClosed() {
         leaveRequests = nil
         guardian.sheetClosed()
+        SentNote.sheet(up: false)
         reclaimFocus?()
     }
 
@@ -301,8 +406,9 @@ private final class SheetLink {
 }
 
 /// A kit sheet that tells the kit when it has gone, however it went: its own buttons, a swipe, or the app
-/// dismissing the sheet underneath it in code. Only "Discard this comment?" is ever presented over a kit sheet,
-/// and it leaves the sheet on screen, so going off screen means gone.
+/// dismissing the sheet underneath it in code. Only the kit's own questions ("Discard this comment?", "Signed in as …",
+/// "Delete your account?") are ever presented over a kit sheet, all of them alerts, and they leave the sheet on screen,
+/// so going off screen means gone. Apple's sign-in sheet is drawn by iOS outside the app.
 private final class KitSheetController<Content: View>: UIHostingController<Content> {
     private var gone: (() -> Void)?
     /// Over the whole app (which stays on screen underneath): VoiceOver must not reach the app.

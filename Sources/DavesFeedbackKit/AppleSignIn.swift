@@ -1,3 +1,4 @@
+import AuthenticationServices
 import CryptoKit
 import Foundation
 
@@ -38,4 +39,28 @@ func appleName(_ parts: PersonNameComponents?) -> String? {
 func notBlank(_ text: String?) -> String? {
     guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
     return text
+}
+
+/// The nonce of each Apple request still open. Apple's button makes a request at every tap and hands them all to the
+/// same closure, so a nonce is found again by the `state` its answer brings back: a second tap never spoils the first.
+struct AppleRequests: Sendable {
+    private var nonces: [String: AppleNonce] = [:]
+
+    mutating func begin() -> (state: String, nonce: AppleNonce) {
+        let (state, nonce) = (UUID().uuidString, AppleNonce())
+        nonces[state] = nonce
+        return (state, nonce)
+    }
+
+    mutating func answered(state: String?) -> AppleNonce? {
+        state.flatMap { nonces.removeValue(forKey: $0) }
+    }
+}
+
+/// iOS also answers "not found" for harmless reasons, such as signing out of iCloud, so only revoked counts.
+func endsSignIn(_ state: ASAuthorizationAppleIDProvider.CredentialState) -> Bool { state == .revoked }
+
+/// What to say when Apple gives no sign-in: nothing if they closed the sheet themselves.
+func appleProblem(_ error: any Error, otherwise words: String) -> String? {
+    (error as? ASAuthorizationError)?.code == .canceled ? nil : words
 }

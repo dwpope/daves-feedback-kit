@@ -1,20 +1,81 @@
+import Foundation
+
+/// Which note shows now and which waits. A note that is up finishes before a different one shows, and
+/// "Your account has been deleted" never shows over one of the kit's sheets.
+struct NoteLine: Sendable {
+    struct Note: Equatable, Sendable {
+        var text: String
+        var shownFor: Duration
+
+        static let sent = Note(text: KitWords.sent, shownFor: .seconds(1.2))
+        static let accountDeleted = Note(text: KitWords.accountDeleted, shownFor: .seconds(4))
+    }
+
+    private var showing: Note?
+    private var waiting: [Note] = []
+    private var sheetUp = false
+
+    /// The note to show now, if any. The same note again replaces itself.
+    mutating func add(_ note: Note) -> Note? {
+        if showing == note { return note }
+        waiting.append(note)
+        return next()
+    }
+
+    /// The note that was up has gone.
+    mutating func finished() -> Note? {
+        showing = nil
+        return next()
+    }
+
+    mutating func sheet(up: Bool) -> Note? {
+        sheetUp = up
+        return next()
+    }
+
+    private mutating func next() -> Note? {
+        // Sent comes as its own screen is closing, so it never waits for a sheet.
+        guard showing == nil, let at = waiting.firstIndex(where: { !sheetUp || $0 == .sent }) else { return nil }
+        showing = waiting.remove(at: at)
+        return showing
+    }
+}
+
 #if canImport(UIKit)
 import UIKit
 
 /// "Sent, thanks": a small capsule over the app for about a second after Send, then it fades.
+/// "Your account has been deleted" shows the same way, for longer.
 /// It lives in its own window that takes no taps and never becomes key, so it is never what
 /// `KitController.keyWindow()` returns and never in a capture.
 @MainActor
 enum SentNote {
-    static let shownFor: Duration = .seconds(1.2)
     private static let fade: TimeInterval = 0.3
 
     private static var window: UIWindow?
     private static var timer: Task<Void, Never>?
+    private static var line = NoteLine()
+    private static weak var lastScene: UIWindowScene?
 
-    /// A second `show` while one is up replaces it.
-    static func show(in scene: UIWindowScene?) {
+    /// The same words again while they are up start afresh; different ones wait their turn.
+    static func show(_ text: String = KitWords.sent, for shownFor: Duration = NoteLine.Note.sent.shownFor,
+                     in scene: UIWindowScene?) {
         guard let scene else { return }
+        lastScene = scene
+        put(up: line.add(.init(text: text, shownFor: shownFor)))
+    }
+
+    /// One of the kit's sheets has opened or closed.
+    static func sheet(up: Bool) { put(up: line.sheet(up: up)) }
+
+    private static func finish() {
+        remove()
+        put(up: line.finished())
+    }
+
+    private static func put(up shown: NoteLine.Note?) {
+        guard let shown else { return }
+        guard let scene = lastScene else { return finish() }
         remove()
 
         let appWindow = scene.windows.first { $0.isKeyWindow && !($0 is PassthroughWindow) }
@@ -23,7 +84,7 @@ enum SentNote {
         let note = PassthroughWindow(windowScene: scene)
         note.windowLevel = .alert + 1
         note.backgroundColor = .clear
-        note.rootViewController = NoteController(appWindow: appWindow)
+        note.rootViewController = NoteController(text: shown.text, appWindow: appWindow)
         note.isHidden = false  // never makeKeyAndVisible: the note must not become key
         window = note
 
@@ -31,17 +92,17 @@ enum SentNote {
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(0.3))
             guard window === note else { return }
-            UIAccessibility.post(notification: .announcement, argument: KitWords.sent)
+            UIAccessibility.post(notification: .announcement, argument: shown.text)
         }
 
         timer = Task { @MainActor in
-            try? await Task.sleep(for: shownFor)
+            try? await Task.sleep(for: shown.shownFor)
             guard !Task.isCancelled, window === note else { return }
             if UIAccessibility.isReduceMotionEnabled {
-                remove()
+                finish()
             } else {
                 UIView.animate(withDuration: fade, animations: { note.alpha = 0 }, completion: { _ in
-                    MainActor.assumeIsolated { if window === note { remove() } }
+                    MainActor.assumeIsolated { if window === note { finish() } }
                 })
             }
         }
@@ -60,9 +121,11 @@ private final class PassthroughWindow: UIWindow {
 }
 
 private final class NoteController: UIViewController {
+    private let text: String
     private weak var appWindow: UIWindow?
 
-    init(appWindow: UIWindow?) {
+    init(text: String, appWindow: UIWindow?) {
+        self.text = text
         self.appWindow = appWindow
         super.init(nibName: nil, bundle: nil)
     }
@@ -94,7 +157,7 @@ private final class NoteController: UIViewController {
         blur.translatesAutoresizingMaskIntoConstraints = false
 
         let label = UILabel()
-        label.text = KitWords.sent
+        label.text = text
         label.font = .preferredFont(forTextStyle: .headline)
         label.adjustsFontForContentSizeCategory = true
         label.textColor = .white
@@ -117,13 +180,18 @@ private final class NoteController: UIViewController {
         ])
         view = root
         self.blur = blur
+        self.label = label
     }
 
     private var blur: UIVisualEffectView?
+    private var label: UILabel?
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        if let blur { blur.layer.cornerRadius = blur.bounds.height / 2 }
+        // A capsule for one line; with more, the ends keep that curve, so they never cut into the words.
+        if let blur, let label {
+            blur.layer.cornerRadius = min(blur.bounds.height, label.font.lineHeight.rounded(.up) + 24) / 2
+        }
     }
 }
 

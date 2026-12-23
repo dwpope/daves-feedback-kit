@@ -60,6 +60,7 @@ enum KitWords {
     static let signOut = "Sign out"
     static let deleteMyAccount = "Delete my account"
     static let deleteQuestion = "Delete your account?"
+    static let cancel = "Cancel"
     static let deleteDetail = "I'll delete everything you've sent me, in all my apps, within 14 days. You can't undo this."
     static let accountDeleted = "Your account has been deleted"
     static let deleteFailed = "I couldn't do that. Check your connection and try again."

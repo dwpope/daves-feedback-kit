@@ -687,4 +687,105 @@ struct KitSessionTests {
         #expect(await session.finishWaiting() == false)
         #expect(phone.own.receipts().isEmpty)
     }
+
+    // MARK: Sending
+
+    static let ready = KitSession.Readiness.ready(sender: "sarah", buildId: "b1")
+
+    @Test func sendAsksTheServiceFirstAndGivesTheSenderAndTheBuild() async {
+        let phone = Phone(Self.sarah, shared: "shared")
+        phone.net.queue(.status(200, Self.card))
+        #expect(await phone.session().readyToSend(showing: .ready(signedInAs: "Sarah")) == Self.ready)
+        #expect(phone.asked == ["GET \(Self.cardPath) sarahs"])
+        let guest = Phone(shared: "shared")
+        guest.net.queue(.status(200, Self.card))
+        #expect(await guest.session().readyToSend(showing: .ready(signedInAs: nil)) == .ready(sender: nil, buildId: "b1"))
+    }
+
+    @Test func aRefusalStopsASend() async {
+        let phone = Phone(Self.sarah)
+        phone.net.queue(.status(403, Self.error("no_access")))
+        #expect(await phone.session().readyToSend(showing: .ready(signedInAs: "Sarah")) == .refused)
+        let ended = Phone(Self.sarah)
+        ended.net.queue(.status(401, "{}"))
+        #expect(await ended.session().readyToSend(showing: .ready(signedInAs: "Sarah")) == .needsJoin)
+    }
+
+    /// Her sign-in has ended, and the phone's shared pass, maybe someone else's, takes its place.
+    @Test func aDraftNeverGoesUnderAnotherSignInThanTheOneShowing() async {
+        let phone = Phone(Self.sarah, shared: "shared")
+        let session = phone.session()
+        phone.net.queue(.status(401, "{}"), .status(200, Self.card))
+        #expect(await session.readyToSend(showing: .ready(signedInAs: "Sarah")) == .needsJoin)
+        // Seen by the guest and sent again, it goes.
+        phone.net.queue(.status(200, Self.card))
+        #expect(await session.readyToSend(showing: await session.access()) == .ready(sender: nil, buildId: "b1"))
+    }
+
+    @Test func somebodyElseSigningInDuringASendStopsIt() async {
+        let phone = Phone(Self.sarah)
+        phone.net.during(Self.cardPath) { phone.own.setAccount(Self.tom) }
+        phone.net.queue(.status(200, Self.card))
+        #expect(await phone.session().readyToSend(showing: .ready(signedInAs: "Sarah")) == .needsJoin)
+    }
+
+    @Test func withNoBuildYetItAsksOnceMoreAndThenSaysSo() async {
+        let phone = Phone(Self.sarah)
+        phone.net.queue(.failure(.notConnectedToInternet), .status(200, Self.card))
+        #expect(await phone.session().readyToSend(showing: .ready(signedInAs: "Sarah")) == Self.ready)
+        let offline = Phone(Self.sarah)
+        offline.net.queue(.failure(.notConnectedToInternet), .failure(.notConnectedToInternet))
+        #expect(await offline.session().readyToSend(showing: .ready(signedInAs: "Sarah")) == .noBuild)
+    }
+
+    /// The comment would otherwise be saved just after her others were thrown away.
+    @Test func aRefusalWhileWaitingForTheBuildStopsTheSend() async {
+        let phone = Phone(Self.sarah)
+        phone.net.queue(.failure(.notConnectedToInternet), .status(403, Self.error("no_access")))
+        #expect(await phone.session().readyToSend(showing: .ready(signedInAs: "Sarah")) == .refused)
+    }
+
+    @Test func aSlowServiceHoldsASendForTwoSecondsOrTenWithoutABuild() async {
+        let waits = Waits()
+        let phone = Phone(Self.sarah)
+        phone.net.during(Self.cardPath) { try? await Task.sleep(for: .seconds(1)) }
+        let session = phone.session { waits.add($0) }
+        #expect(await session.readyToSend(showing: .ready(signedInAs: "Sarah")) == .noBuild)
+        #expect(waits.all == [.seconds(2), .seconds(10)])
+    }
+
+    final class Waits: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [Duration] = []
+        var all: [Duration] { lock.withLock { values } }
+        func add(_ value: Duration) { lock.withLock { values.append(value) } }
+    }
+
+    // MARK: What the screen needs at once
+
+    @Test func signingOutIsDoneOnThePhoneBeforeTheServiceAnswers() async {
+        let phone = Phone(Self.sarah)
+        let session = phone.session()
+        phone.net.during("/api/sign-out") { try? await Task.sleep(for: .seconds(0.3)) }
+        phone.net.queue(.status(204, ""))
+        let telling = await session.startSigningOut()
+        #expect(await session.access() == .join(apple: true))
+        #expect(phone.asked.isEmpty && phone.own.endedTokens() == ["sarahs"])
+        await telling?.value
+        #expect(phone.asked == ["POST /api/sign-out sarahs"] && phone.own.endedTokens().isEmpty)
+    }
+
+    /// Apple gives the name once, so an answer that can't be used still leaves it behind.
+    @Test func aNameIsKeptEvenWhenItsAnswerCannotBeUsed() async throws {
+        let phone = Phone()
+        let session = phone.session()
+        await session.keepName("Sarah", appleUser: "a1")
+        let kept = try #require(phone.own.unfinished(appleUser: "a1"))
+        await session.keepName(nil, appleUser: "a1")
+        #expect(phone.own.unfinished(appleUser: "a1") == kept)
+        phone.net.queue(.failure(.networkConnectionLost))
+        _ = await session.join(Self.proof(), deviceName: "iPhone")
+        #expect(try body(phone.net.seen[0])["name"] == "Sarah")
+        #expect(try body(phone.net.seen[0])["joinId"] == kept.joinId)
+    }
 }

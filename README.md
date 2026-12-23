@@ -24,11 +24,27 @@ Run `daves-feedback app add` for the project. It prints a checklist and a site i
 .davesFeedback(app: "<site id from daves-feedback app add>")
 ```
 
+## Sign in with Apple
+
+Without this, guests join in Dave's Feedback first and the app uses the pass it shares. With it, they join in the app itself with Apple's own button, and don't need Dave's Feedback:
+
+```swift
+.davesFeedback(app: "<site id>", signInWithApple: true)
+```
+
+It needs three things:
+
+1. The Sign in with Apple capability on the app's target. Turn the setting on only once the app has it, because without it Apple's button always fails.
+2. Kit 1.3.0 or later, and the Dave's Feedback service with migration 0012.
+3. An app privacy text that mentions names. Dave sees the guest's name and what they send. The kit asks Apple for the name only, never the email address.
+
+The sign-in stays in the app's own Keychain, not in the shared group. Anyone already signed in through Dave's Feedback carries on as before and never sees the button, unless Dave hasn't opened the app to them. "Signed in as …", under Comment and Idea, has Sign out and Delete my account.
+
 ## Setup steps
 
 The `app add` checklist also lists these three setup steps:
 
-1. Add this package to the app (Up to Next Major from 1.0.0).
+1. Add this package to the app (Up to Next Major from 1.0.0; from 1.3.0 for Sign in with Apple).
 2. In Keychain Sharing, add the group `com.dwpope.shared`, listed after the app's own group.
 3. Add a URL type with the URL scheme `app add` prints (it starts with `dfb-`).
 

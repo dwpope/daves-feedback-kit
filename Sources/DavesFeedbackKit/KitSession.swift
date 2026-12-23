@@ -42,6 +42,8 @@ actor KitSession {
 
     /// How long Send, or a join that has worked, waits for the service to say whether this app is open to them.
     private static let patience = Duration.seconds(2)
+    /// How long Send waits when the phone doesn't know which build a comment is about, without which it can't go.
+    private static let patienceForABuild = Duration.seconds(10)
 
     /// `outbox` must take its tokens from the same `own` store. `wait` is there for tests.
     init(siteId: String, own: any OwnStoring, shared: any SharedStoring, client: KitClient, outbox: KitOutbox,
@@ -97,6 +99,27 @@ actor KitSession {
         return !refused && usablePass() != nil
     }
 
+    /// What a comment being sent should do.
+    enum Readiness: Equatable, Sendable {
+        /// `sender` is nil for the shared pass.
+        case ready(sender: String?, buildId: String)
+        case refused, needsJoin, noBuild
+    }
+
+    /// Asks the service first. `showing` is what the guest saw as they tapped Send: a comment never goes under
+    /// anyone else's sign-in than that.
+    func readyToSend(showing: KitAccess) async -> Readiness {
+        guard await maySend(), let pass = usablePass(), access() == showing else { return refused ? .refused : .needsJoin }
+        if buildId == nil {
+            await checkBriefly(for: Self.patienceForABuild)
+            guard access() == showing else { return refused ? .refused : .needsJoin }
+        }
+        guard let buildId else { return .noBuild }
+        return .ready(sender: pass.sender, buildId: buildId)
+    }
+
+    private var buildId: String? { shared.card(siteId: siteId)?.latestBuildId }
+
     /// The app has been opened again, so someone refused may try again.
     func cameBack() { refused = false }
 
@@ -106,12 +129,12 @@ actor KitSession {
         return pass
     }
 
-    private func checkBriefly() async {
+    private func checkBriefly(for limit: Duration = patience) async {
         // Whichever comes first. A task group would wait for both.
         let (first, done) = AsyncStream.makeStream(of: Void.self)
         Task { await check(); done.finish() }
         let wait = wait
-        let timer = Task { await wait(Self.patience); done.finish() }
+        let timer = Task { await wait(limit); done.finish() }
         for await _ in first {}
         timer.cancel()
     }
@@ -174,16 +197,13 @@ actor KitSession {
         defer { joining = false }
 
         // Written down first: Apple won't give the name again, and the same joinId makes a retry the same join.
-        let earlier = own.unfinished(appleUser: proof.appleUser)
-        let name = notBlank(proof.name) ?? notBlank(earlier?.name)
-        let joinId = earlier?.joinId ?? UUID().uuidString.lowercased()
-        own.setUnfinished(UnfinishedJoin(appleUser: proof.appleUser, name: name, joinId: joinId))
+        let unfinished = writeDown(proof.name, appleUser: proof.appleUser)
 
         let joined: JoinedApp
         do {
             joined = try await client.join(AppleJoin(
                 identityToken: proof.identityToken, nonce: proof.nonce, authorizationCode: proof.authorizationCode,
-                name: name, deviceName: deviceName, joinId: joinId))
+                name: unfinished.name, deviceName: deviceName, joinId: unfinished.joinId))
         } catch KitError.blocked, KitError.noAccess {
             refused = true
             return .refused
@@ -214,13 +234,33 @@ actor KitSession {
         return isInUse(joined.token) ? .joined : .failed
     }
 
+    /// For an answer from Apple that can't be used for a join: the name it may have brought is not given again.
+    func keepName(_ name: String?, appleUser: String) {
+        guard signInWithApple, notBlank(name) != nil else { return }
+        writeDown(name, appleUser: appleUser)
+    }
+
+    @discardableResult
+    private func writeDown(_ name: String?, appleUser: String) -> UnfinishedJoin {
+        let earlier = own.unfinished(appleUser: appleUser)
+        let join = UnfinishedJoin(appleUser: appleUser, name: notBlank(name) ?? notBlank(earlier?.name),
+                                  joinId: earlier?.joinId ?? UUID().uuidString.lowercased())
+        own.setUnfinished(join)
+        return join
+    }
+
     // MARK: Signing out
 
     /// Signed out on the phone before the first wait. The service is told now, or by `finishWaiting()`.
-    func signOut() async {
-        guard signInWithApple, let account = try? own.account() else { return }
+    func signOut() async { await startSigningOut()?.value }
+
+    /// The same, without waiting for the service: they are signed out on the phone when this returns.
+    @discardableResult
+    func startSigningOut() -> Task<Void, Never>? {
+        guard signInWithApple, let account = try? own.account() else { return nil }
         dropAccount()
-        await end(account.token)
+        own.addEndedToken(account.token)
+        return Task { await tellEnded(account.token) }
     }
 
     /// iOS says this Apple user has stopped using their Apple ID with the app. Somebody else may have signed in since it was asked.
