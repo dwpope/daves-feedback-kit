@@ -44,6 +44,8 @@ final class KitController {
     private var guardian = CaptureGuard()
     private var started = false
     private weak var window: UIWindow?
+    /// The open three-finger screen's way of hearing the next three-finger tap; nil when it isn't open.
+    private var leaveRequests: LeaveRequests?
     /// Asked to take first responder again after a kit sheet closes, so shake keeps working.
     var reclaimFocus: (() -> Void)?
 
@@ -114,6 +116,14 @@ final class KitController {
 
     // MARK: Comments
 
+    /// Opens the screen or, when it is open, asks it to leave. Only this gesture does both: a stray shake never closes it.
+    func threeFingerTap() {
+        guard let leaveRequests else { return trigger() }
+        // iOS answers the same tap in a text field with its undo and copy bar; with nothing being typed in, it doesn't.
+        window?.endEditing(true)
+        leaveRequests.add()
+    }
+
     /// A three-finger tap, a shake or the VoiceOver action.
     func trigger() {
         guard let window = window ?? Self.keyWindow() else { return }
@@ -125,6 +135,8 @@ final class KitController {
         let store = store
         // Reduce Motion: no shrink; the framed screen fades in.
         let stillScreen = UIAccessibility.isReduceMotionEnabled
+        let insets = window.safeAreaInsets
+        let requests = LeaveRequests()
         let screen = KitScreen(
             image: image,
             takenFrom: capture.frame,
@@ -144,13 +156,21 @@ final class KitController {
                 }
                 return outcome
             },
-            close: { link.controller?.dismiss(animated: true) },
+            close: { [weak self] in
+                guard let controller = link.controller else { return }
+                // From the presenter, so "Discard this comment?" goes too if it is still on its way out.
+                (controller.presentingViewController ?? controller).dismiss(animated: true) { self?.sheetClosed() }
+            },
+            screenCorner: KitGeometry.screenCorner(largestInset: max(insets.top, insets.bottom, insets.left, insets.right)),
+            glow: KitGlow.image(from: image),
+            leaveRequests: requests,
             startsFramed: stillScreen
         )
         let hosting = KitSheetController(rootView: screen) { [weak self] in self?.sheetClosed() }
-        // Over the whole app, which shows through only as the picture. Only ✕ closes it, so the words are never lost.
+        // Over the whole app, which shows through only as the picture. ✕ and a three-finger tap close it, and both ask
+        // before any words are lost.
         // It opens without a slide: its first frame is the picture covering the screen exactly as the app looked,
-        // which then shrinks into the frame. It fades away when it closes. Clear until the picture is in place.
+        // which then shrinks into the frame. Closing, it grows back and then fades. Clear until the picture is in place.
         hosting.modalPresentationStyle = .overFullScreen
         hosting.modalTransitionStyle = .crossDissolve
         hosting.modalPresentationCapturesStatusBarAppearance = true
@@ -160,7 +180,7 @@ final class KitController {
         // VoiceOver stays on the kit's screen, never the app underneath it.
         hosting.modalForVoiceOver = true
         link.controller = hosting
-        present(hosting, in: window, animated: stillScreen)
+        if present(hosting, in: window, animated: stillScreen) { leaveRequests = requests }
     }
 
     /// The name on the guest's Home Screen, for "Idea for …".
@@ -223,6 +243,7 @@ final class KitController {
 
     /// Safe to call more than once.
     private func sheetClosed() {
+        leaveRequests = nil
         guardian.sheetClosed()
         reclaimFocus?()
     }
@@ -390,7 +411,7 @@ final class KitAnchorController: UIViewController, UIGestureRecognizerDelegate {
     }
 
     @objc private func threeFingerTap(_ recognizer: UITapGestureRecognizer) {
-        if recognizer.state == .ended { kit.trigger() }
+        if recognizer.state == .ended { kit.threeFingerTap() }
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,

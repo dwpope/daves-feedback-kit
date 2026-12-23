@@ -1,3 +1,5 @@
+import Foundation
+
 /// How a Send went, as the screen needs to know it.
 enum SendOutcome: Sendable {
     /// Saved on the phone; the screen closes and sending carries on behind.
@@ -19,8 +21,11 @@ struct KitScreenState: Equatable, Sendable {
     var text = ""
     var pin: KitComment.Pin?
     var sending = false
+    /// What was chosen last, kept after going back, so "Discard this idea?" names the right thing.
+    private(set) var kind: KitComment.Kind = .comment
 
     mutating func choose(_ kind: KitComment.Kind) {
+        self.kind = kind
         step = .writing(kind)
     }
 
@@ -29,15 +34,29 @@ struct KitScreenState: Equatable, Sendable {
         step = .choosing
     }
 
-    /// Drops or moves the pin. Only a comment points at something.
+    /// Drops or moves the pin. Tapping the picture before choosing starts a comment there.
+    /// An idea points at nothing, and the pin stays put mid-send.
     mutating func tap(at pin: KitComment.Pin) {
+        guard !sending else { return }
+        if step == .choosing { choose(.comment) }
         guard step == .writing(.comment) else { return }
         self.pin = pin
     }
 
     var canSend: Bool {
         guard case .writing = step, !sending else { return false }
-        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return hasWords
+    }
+
+    private var hasWords: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    enum Leaving: Equatable, Sendable { case stay, ask, close }
+
+    /// What ✕ or a three-finger tap does now. Typed words are never thrown away without asking;
+    /// a pin alone is one tap to put back, so it goes quietly.
+    var leaving: Leaving {
+        guard canClose else { return .stay }
+        return hasWords ? .ask : .close
     }
 
     /// Sent: the screen is closing, so Send, ✕ and ‹ stay off (a second tap must never send it twice).

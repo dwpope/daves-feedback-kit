@@ -38,4 +38,13 @@ struct KitWordsTests {
     @Test func voiceOverActionIsComment() {
         #expect(KitWords.commentAction == "Comment")
     }
+
+    @Test func discardWords() {
+        #expect(KitWords.discardQuestion(.comment) == "Discard this comment?")
+        #expect(KitWords.discardQuestion(.idea) == "Discard this idea?")
+        #expect(KitWords.discard(.comment) == "Discard comment")
+        #expect(KitWords.discard(.idea) == "Discard idea")
+        #expect(KitWords.notSentYet == "It hasn't been sent.")
+        #expect(KitWords.keepWriting == "Keep writing")
+    }
 }

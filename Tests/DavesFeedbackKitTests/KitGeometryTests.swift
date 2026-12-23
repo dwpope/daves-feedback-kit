@@ -66,4 +66,23 @@ struct KitGeometryTests {
     @Test func noPinOnAPictureWithNoSize() {
         #expect(KitGeometry.pin(at: CGPoint(x: 1, y: 1), in: .zero) == nil)
     }
+
+    // MARK: Corners
+
+    @Test func theScreensCurveIsReadFromItsLargestInset() {
+        #expect(KitGeometry.screenCorner(largestInset: 20) == nil)  // a Home button
+        #expect(KitGeometry.screenCorner(largestInset: 32) == nil)  // an iPad
+        #expect(KitGeometry.screenCorner(largestInset: 44) == 39)
+        #expect(KitGeometry.screenCorner(largestInset: 47) == 47)
+        #expect(KitGeometry.screenCorner(largestInset: 59) == 55)
+        #expect(KitGeometry.screenCorner(largestInset: 62) == 62)
+        #expect(KitGeometry.screenCorner(largestInset: 68) == 62)
+    }
+
+    @Test func theFramesCornersShrinkWithThePicture() {
+        #expect(KitGeometry.frameCorner(screenCorner: 62, fittedWidth: 200, screenWidth: 400) == 31)
+        #expect(KitGeometry.frameCorner(screenCorner: nil, fittedWidth: 200, screenWidth: 400) == 18)
+        #expect(KitGeometry.frameCorner(screenCorner: 62, fittedWidth: 0, screenWidth: 400) == 18)
+        #expect(KitGeometry.frameCorner(screenCorner: 62, fittedWidth: 200, screenWidth: 0) == 18)
+    }
 }

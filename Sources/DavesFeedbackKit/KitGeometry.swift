@@ -28,6 +28,25 @@ enum KitGeometry {
         return (scale, CGSize(width: source.midX - fitted.midX, height: source.midY - fitted.midY))
     }
 
+    /// The radius of the screen's own corners, in points; nil for a screen without a phone's curve (a Home button,
+    /// an iPad). iOS has no public way to ask on every version the kit supports, but the largest safe-area inset
+    /// tells the phone families apart. A phone it has never seen gets the curve of the nearest family.
+    static func screenCorner(largestInset: CGFloat) -> CGFloat? {
+        switch largestInset {
+        case ..<40: nil
+        case ..<47: 39
+        case ..<59: 47
+        case ..<62: 55
+        default: 62
+        }
+    }
+
+    /// The frame's corner: the screen's own, shrunk as much as the picture is.
+    static func frameCorner(screenCorner: CGFloat?, fittedWidth: CGFloat, screenWidth: CGFloat) -> CGFloat {
+        guard let screenCorner, fittedWidth > 0, screenWidth > 0 else { return 18 }
+        return screenCorner * fittedWidth / screenWidth
+    }
+
     /// A tap on the picture as a share of its width and height, kept on the picture.
     static func pin(at point: CGPoint, in size: CGSize) -> KitComment.Pin? {
         guard size.width > 0, size.height > 0 else { return nil }

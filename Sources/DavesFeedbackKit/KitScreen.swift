@@ -13,6 +13,12 @@ struct KitScreen: View {
     let hasPass: @Sendable () async -> Bool
     let send: (_ kind: KitComment.Kind, _ text: String, _ pin: KitComment.Pin?) async -> SendOutcome
     let close: () -> Void
+    /// The screen's own corner radius, if it has a curve.
+    let screenCorner: CGFloat?
+    /// The picture's own colours, tiny, for behind it.
+    let glow: UIImage?
+    /// Three-finger taps made while this is open.
+    let leaveRequests: LeaveRequests
     /// Reduce Motion: the screen just appears, already framed (no shrink).
     let startsFramed: Bool
 
@@ -22,6 +28,10 @@ struct KitScreen: View {
     /// Nil until the pass has been checked.
     @State private var joined: Bool?
     @State private var note = Note.none
+    /// "Discard this comment?" is up.
+    @State private var asking = false
+    /// On the way out: the picture is growing back into the app.
+    @State private var leaving = false
     @FocusState private var typing: Bool
     /// Shown once the screen's size is known; until then the app itself shows through, unchanged.
     @State private var ready: Bool
@@ -37,7 +47,7 @@ struct KitScreen: View {
     /// so the picture, the top bar and Send all stay in view with the keyboard up.
     private var sideBySide: Bool { verticalSizeClass == .compact }
 
-    private static let backdrop = Color(red: 0.063, green: 0.067, blue: 0.078)
+    private static let backdrop = Color(red: KitGlow.backdrop.red, green: KitGlow.backdrop.green, blue: KitGlow.backdrop.blue)
     private static let raised = Color(red: 0.165, green: 0.173, blue: 0.192)
     private static let panel = Color(red: 0.11, green: 0.114, blue: 0.129)
     /// iOS's system blue, not the app's accent colour: white words on it always read clearly.
@@ -45,13 +55,17 @@ struct KitScreen: View {
 
     init(image: UIImage, takenFrom: CGRect, appName: String, hasPass: @escaping @Sendable () async -> Bool,
          send: @escaping (_ kind: KitComment.Kind, _ text: String, _ pin: KitComment.Pin?) async -> SendOutcome,
-         close: @escaping () -> Void, startsFramed: Bool) {
+         close: @escaping () -> Void, screenCorner: CGFloat?, glow: UIImage?, leaveRequests: LeaveRequests,
+         startsFramed: Bool) {
         self.image = image
         self.takenFrom = takenFrom
         self.appName = appName
         self.hasPass = hasPass
         self.send = send
         self.close = close
+        self.screenCorner = screenCorner
+        self.glow = glow
+        self.leaveRequests = leaveRequests
         self.startsFramed = startsFramed
         _ready = State(initialValue: startsFramed)
         _framed = State(initialValue: startsFramed)
@@ -73,7 +87,7 @@ struct KitScreen: View {
                     .offset(framed ? .zero : fullBleed.offset)
                     .opacity(ready ? 1 : 0)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { area = $0; stepBack() }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { measured($0) }
                     .padding(sideBySide ? .leading : .horizontal, 16)
                     .padding(.bottom, sideBySide ? 12 : 0)
                     .zIndex(1)
@@ -88,9 +102,19 @@ struct KitScreen: View {
         }
         .padding(.top, 8)
         .background {
-            Self.backdrop
-                .ignoresSafeArea()
-                .opacity(ready ? 1 : 0)
+            ZStack {
+                Self.backdrop
+                if let glow {
+                    Image(uiImage: glow)
+                        .resizable()
+                        .interpolation(.high)
+                        .blur(radius: 40, opaque: true)
+                        .opacity(framed ? 1 : 0)
+                        .accessibilityHidden(true)
+                }
+            }
+            .ignoresSafeArea()
+            .opacity(ready ? 1 : 0)
         }
         .tint(Self.blue)
         .environment(\.colorScheme, .dark)
@@ -104,13 +128,63 @@ struct KitScreen: View {
                 await checkPass()
             }
         }
+        .onChange(of: leaveRequests.count) { leave() }
+        .alert(KitWords.discardQuestion(state.kind), isPresented: $asking) {
+            Button(KitWords.keepWriting, role: .cancel) {
+                if case .writing = state.step { typing = true }
+            }
+            Button(KitWords.discard(state.kind), role: .destructive) { growBack() }
+        } message: {
+            Text(KitWords.notSentYet)
+        }
         .onChange(of: state.step) { _, step in
             // Straight to writing: the keyboard comes up and the writing area rises.
             if case .writing = step { typing = true }
         }
     }
 
+    // MARK: Leaving
+
+    /// ✕ or a three-finger tap. Not before the screen has finished opening, nor twice.
+    private func leave() {
+        guard framed, !leaving, !asking else { return }
+        switch state.leaving {
+        case .stay: break
+        case .ask: asking = true
+        case .close: growBack()
+        }
+    }
+
+    /// The picture grows back over the app, then the screen fades off it. Reduce Motion: only the fade.
+    private func growBack() {
+        leaving = true
+        typing = false
+        guard !reduceMotion else { return close() }
+        withAnimation(.easeOut(duration: 0.3)) { framed = false }
+        // Timed, not the animation's completion: on iOS 17 that never comes if the keyboard moves the picture meanwhile.
+        Task {
+            try? await Task.sleep(for: .seconds(0.35))
+            close()
+        }
+    }
+
     // MARK: Stepping back
+
+    private func measured(_ space: CGRect) {
+        // On the way out the keyboard is going too: keep heading for where the picture came from.
+        if leaving {
+            withAnimation(.easeOut(duration: 0.3)) { area = space }
+        } else {
+            area = space
+            stepBack()
+        }
+    }
+
+    private var corner: CGFloat {
+        guard framed else { return 0 }
+        return KitGeometry.frameCorner(screenCorner: screenCorner, fittedWidth: KitGeometry.fit(image.size, in: area).width,
+                                       screenWidth: takenFrom.width)
+    }
 
     /// The scale and shift that put the fitted picture back where it was taken from, as the app looked.
     private var fullBleed: (scale: CGFloat, offset: CGSize) {
@@ -122,7 +196,7 @@ struct KitScreen: View {
     private func stepBack() {
         guard area.width > 0 else { return }
         if !ready { ready = true }
-        guard !framed, joined != nil else { return }
+        guard !framed, !leaving, joined != nil else { return }
         DispatchQueue.main.async {
             withAnimation(.easeOut(duration: 0.35)) { framed = true }
         }
@@ -164,7 +238,7 @@ struct KitScreen: View {
             if let title = state.title(appName: appName) {
                 Text(title).font(.headline).lineLimit(1).foregroundStyle(.white)
             } else if state.step == .writing(.comment) {
-                Text(KitWords.pointHint).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                Text(KitWords.pointHint).font(.subheadline).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
             }
             Spacer(minLength: 0)
             if writing {
@@ -178,7 +252,7 @@ struct KitScreen: View {
 
     /// Not mid-send: a cancelled comment must never go anyway.
     private var closeButton: some View {
-        roundButton("xmark", label: KitWords.close, action: close)
+        roundButton("xmark", label: KitWords.close, action: leave)
             .disabled(!state.canClose)
     }
 
@@ -195,27 +269,27 @@ struct KitScreen: View {
 
     // MARK: The picture
 
-    /// The screenshot. While writing a comment, tap to put the pin down; tap again to move it.
+    /// The screenshot. Tap it to comment on that spot; tap again to move the pin.
     private var picture: some View {
         Image(uiImage: image)
             .resizable()
             .scaledToFit()
-            .clipShape(RoundedRectangle(cornerRadius: framed ? 18 : 0))
+            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: framed ? 18 : 0)
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
                     .stroke(Color.white.opacity(framed ? 0.3 : 0), lineWidth: 1.5)
             }
             .overlay {
                 GeometryReader { geo in
                     ZStack(alignment: .topLeading) {
-                        if state.step == .writing(.comment) {
-                            Color.clear
-                                .contentShape(Rectangle())
-                                .onTapGesture(coordinateSpace: .local) { at in
-                                    if let pin = KitGeometry.pin(at: at, in: geo.size) { state.tap(at: pin) }
-                                }
+                        if framed, joined == true, state.step != .writing(.idea) {
+                            PictureTap { at in
+                                guard let pin = KitGeometry.pin(at: at, in: geo.size) else { return }
+                                note = state.step == .choosing ? .none : note
+                                state.tap(at: pin)
+                            }
                         }
-                        if let pin = state.pinToSend {
+                        if framed, let pin = state.pinToSend {
                             KitPinRing()
                                 .position(x: pin.x * geo.size.width, y: pin.y * geo.size.height)
                                 .accessibilityLabel(KitWords.pinLabel)
@@ -349,6 +423,47 @@ struct KitScreen: View {
         guard let app = URL(string: "davesfeedback://") else { return }
         openURL(app) { opened in
             if !opened, let testFlight = KitConfig.davesFeedbackTestFlight { openURL(testFlight) }
+        }
+    }
+}
+
+/// Counts three-finger taps made while the screen is open; the screen decides what each one does.
+@MainActor
+@Observable
+final class LeaveRequests {
+    private(set) var count = 0
+    func add() { count += 1 }
+}
+
+/// A one-finger tap that gives way to the kit's three-finger tap, so leaving never drops or moves the pin.
+/// (UIKit, because a SwiftUI tap can't wait for a recogniser on the window.)
+private struct PictureTap: UIViewRepresentable {
+    let tapped: (CGPoint) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(tapped: tapped) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isMultipleTouchEnabled = true
+        view.isAccessibilityElement = false
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tap))
+        tap.delegate = context.coordinator
+        view.addGestureRecognizer(tap)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) { context.coordinator.tapped = tapped }
+
+    @MainActor
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var tapped: (CGPoint) -> Void
+        init(tapped: @escaping (CGPoint) -> Void) { self.tapped = tapped }
+
+        @objc func tap(_ recognizer: UITapGestureRecognizer) { tapped(recognizer.location(in: recognizer.view)) }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
+            other.name == KitAnchorController.tapName
         }
     }
 }

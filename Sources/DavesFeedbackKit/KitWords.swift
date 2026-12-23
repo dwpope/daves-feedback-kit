@@ -30,6 +30,18 @@ enum KitWords {
     static let close = "Close"
     static let back = "Back"
 
+    // Leaving with words typed
+    static let notSentYet = "It hasn't been sent."
+    static let keepWriting = "Keep writing"
+
+    static func discardQuestion(_ kind: KitComment.Kind) -> String {
+        kind == .idea ? "Discard this idea?" : "Discard this comment?"
+    }
+
+    static func discard(_ kind: KitComment.Kind) -> String {
+        kind == .idea ? "Discard idea" : "Discard comment"
+    }
+
     static func ideaFor(_ appName: String) -> String {
         String(format: ideaForFormat, appName)
     }
