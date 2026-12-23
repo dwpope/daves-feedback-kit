@@ -1,7 +1,8 @@
 import Foundation
 
-/// Which note shows now and which waits. A note that is up finishes before a different one shows, and
-/// "Your account has been deleted" never shows over one of the kit's sheets.
+/// Which note shows now and which waits. A note that is up finishes before a different one shows.
+/// "Your account has been deleted" needs its full time in plain view: it waits for the kit's sheets to close and the app
+/// to be active, and goes if that changes. It is put up once in a run, and told again at the next launch if cut short.
 struct NoteLine: Sendable {
     struct Note: Equatable, Sendable {
         var text: String
@@ -14,30 +15,55 @@ struct NoteLine: Sendable {
     private var showing: Note?
     private var waiting: [Note] = []
     private var sheetUp = false
+    private var active = true
+    private var deletionAdded = false
 
-    /// The note to show now, if any. The same note again replaces itself.
-    mutating func add(_ note: Note) -> Note? {
-        if showing == note { return note }
+    /// What to do about the note on the screen.
+    enum Change: Equatable, Sendable { case none, show(Note), hide }
+
+    /// The same note again replaces itself, except the deletion.
+    mutating func add(_ note: Note) -> Change {
+        if note == .accountDeleted {
+            if deletionAdded { return .none }
+            deletionAdded = true
+        } else if showing == note {
+            return .show(note)
+        }
         waiting.append(note)
         return next()
     }
 
-    /// The note that was up has gone.
-    mutating func finished() -> Note? {
+    /// The note that was up has had its time.
+    mutating func finished() -> Change {
         showing = nil
         return next()
     }
 
-    mutating func sheet(up: Bool) -> Note? {
+    mutating func sheet(up: Bool) -> Change {
         sheetUp = up
-        return next()
+        return inViewChanged()
     }
 
-    private mutating func next() -> Note? {
+    mutating func app(active: Bool) -> Change {
+        self.active = active
+        return inViewChanged()
+    }
+
+    private var inView: Bool { !sheetUp && active }
+
+    private mutating func inViewChanged() -> Change {
+        guard showing == .accountDeleted, !inView else { return next() }
+        showing = nil
+        let after = next()
+        return after == .none ? .hide : after
+    }
+
+    private mutating func next() -> Change {
         // Sent comes as its own screen is closing, so it never waits for a sheet.
-        guard showing == nil, let at = waiting.firstIndex(where: { !sheetUp || $0 == .sent }) else { return nil }
-        showing = waiting.remove(at: at)
-        return showing
+        guard showing == nil, let at = waiting.firstIndex(where: { inView || $0 != .accountDeleted }) else { return .none }
+        let note = waiting.remove(at: at)
+        showing = note
+        return .show(note)
     }
 }
 
@@ -62,21 +88,45 @@ enum SentNote {
                      in scene: UIWindowScene?) {
         guard let scene else { return }
         lastScene = scene
-        put(up: line.add(.init(text: text, shownFor: shownFor)))
+        apply(line.add(.init(text: text, shownFor: shownFor)))
     }
 
+    /// "Your account has been deleted". `told` runs once it has had its full time with the app active.
+    static func showDeleted(in scene: UIWindowScene?, told: @escaping () -> Void) {
+        guard let scene, deletionTold == nil else { return }
+        deletionTold = told
+        apply(line.app(active: scene.activationState == .foregroundActive))
+        let center = NotificationCenter.default
+        for (name, active) in [(UIScene.didActivateNotification, true), (UIScene.willDeactivateNotification, false)] {
+            center.addObserver(forName: name, object: scene, queue: .main) { _ in
+                MainActor.assumeIsolated { apply(line.app(active: active)) }
+            }
+        }
+        let note = NoteLine.Note.accountDeleted
+        show(note.text, for: note.shownFor, in: scene)
+    }
+
+    private static var deletionTold: (() -> Void)?
+
     /// One of the kit's sheets has opened or closed.
-    static func sheet(up: Bool) { put(up: line.sheet(up: up)) }
+    static func sheet(up: Bool) { apply(line.sheet(up: up)) }
 
     private static func finish() {
         remove()
-        put(up: line.finished())
+        apply(line.finished())
     }
 
-    private static func put(up shown: NoteLine.Note?) {
-        guard let shown else { return }
-        guard let scene = lastScene else { return finish() }
+    private static func apply(_ change: NoteLine.Change) {
+        switch change {
+        case .none: break
+        case .show(let note): put(up: note)
+        case .hide: remove()
+        }
+    }
+
+    private static func put(up shown: NoteLine.Note) {
         remove()
+        guard let scene = lastScene else { return apply(line.finished()) }
 
         let appWindow = scene.windows.first { $0.isKeyWindow && !($0 is PassthroughWindow) }
             ?? scene.windows.first { !($0 is PassthroughWindow) && !$0.isHidden }
@@ -98,6 +148,7 @@ enum SentNote {
         timer = Task { @MainActor in
             try? await Task.sleep(for: shown.shownFor)
             guard !Task.isCancelled, window === note else { return }
+            if shown == .accountDeleted { deletionTold?() }
             if UIAccessibility.isReduceMotionEnabled {
                 finish()
             } else {

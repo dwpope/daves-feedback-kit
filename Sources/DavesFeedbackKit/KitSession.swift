@@ -3,8 +3,8 @@ import Foundation
 
 /// What the guest can do in this app just now.
 enum KitAccess: Equatable, Sendable {
-    /// They can comment. The name is there only for the app's own sign-in, not for the shared pass.
-    case ready(signedInAs: String?)
+    /// They can comment. The name and the person's id are there only for the app's own sign-in, not for the shared pass.
+    case ready(signedInAs: String?, personId: String? = nil)
     /// They have to join: with Apple's button, or in Dave's Feedback.
     case join(apple: Bool)
     /// Dave has closed this app to them. Holds until the app is next opened.
@@ -37,6 +37,7 @@ actor KitSession {
     /// For when the app's own sign-in can't be read just now.
     private var lastKnown: KitAccess?
     private var joining = false
+    private var deleting = false
     private var checking: (number: Int, token: String, task: Task<Void, Never>)?
     private var checks = 0
 
@@ -44,6 +45,9 @@ actor KitSession {
     private static let patience = Duration.seconds(2)
     /// How long Send waits when the phone doesn't know which build a comment is about, without which it can't go.
     private static let patienceForABuild = Duration.seconds(10)
+
+    /// How long a delete may take. The screen waits for it.
+    private static let patienceForADelete = Duration.seconds(15)
 
     /// `outbox` must take its tokens from the same `own` store. `wait` is there for tests.
     init(siteId: String, own: any OwnStoring, shared: any SharedStoring, client: KitClient, outbox: KitOutbox,
@@ -67,7 +71,7 @@ actor KitSession {
         let found: KitAccess
         do {
             if let account = try own.account() {
-                found = .ready(signedInAs: account.name)
+                found = .ready(signedInAs: account.name, personId: account.personId)
             } else if let pass = shared.pass(), pass != refusedShared {
                 found = .ready(signedInAs: nil)
             } else {
@@ -93,10 +97,10 @@ actor KitSession {
     }
 
     /// Whether a comment written now has a sign-in to go with. Asks the service, but not for long:
-    /// with no answer it is yes, and the comment waits on the phone.
+    /// with no answer it is yes, and the comment waits on the phone. No while their account is being deleted.
     func maySend() async -> Bool {
-        if signInWithApple, usablePass() != nil { await checkBriefly() }
-        return !refused && usablePass() != nil
+        if signInWithApple, !deleting, usablePass() != nil { await checkBriefly() }
+        return !refused && !deleting && usablePass() != nil
     }
 
     /// What a comment being sent should do.
@@ -190,9 +194,14 @@ actor KitSession {
 
     // MARK: Joining
 
-    /// Once Apple has said who they are. Only one at a time: a second is `.failed` without asking.
+    /// Once Apple has said who they are. Only one at a time, and never during a delete: a second is `.failed` without
+    /// asking, though the name it brought is kept.
     func join(_ proof: AppleProof, deviceName: String) async -> JoinResult {
-        guard signInWithApple, !joining else { return .failed }
+        guard !joining, !deleting else {
+            keepName(proof.name, appleUser: proof.appleUser)
+            return .failed
+        }
+        guard signInWithApple else { return .failed }
         joining = true
         defer { joining = false }
 
@@ -288,9 +297,13 @@ actor KitSession {
 
     // MARK: Deleting
 
+    // Never two at once, nor during a join: the second is `.failed` without asking.
+
     /// Asks for the account of the app's own sign-in to be deleted.
     func delete() async -> DeleteResult {
-        guard signInWithApple else { return .failed }
+        guard signInWithApple, !joining, !deleting else { return .failed }
+        deleting = true
+        defer { deleting = false }
         let account: KitAccount
         do {
             guard let found = try own.account() else { return .noAccount }
@@ -299,7 +312,7 @@ actor KitSession {
             return .failed
         }
         do {
-            return await asked(try await client.askToDelete(token: account.token), of: account)
+            return await asked(try await soon { [client] in try await client.askToDelete(token: account.token) }, of: account)
         } catch KitError.needsJoin {
             if isInUse(account.token) { dropAccount() }  // it had already ended
             return .failed
@@ -312,15 +325,31 @@ actor KitSession {
 
     /// The same for someone with no sign-in here, such as someone blocked, once Apple has said who they are.
     func delete(with proof: AppleProof) async -> DeleteResult {
-        guard signInWithApple else { return .failed }
+        guard signInWithApple, !joining, !deleting else { return .failed }
+        deleting = true
+        defer { deleting = false }
         let account = (try? own.account()).flatMap { $0.appleUser == proof.appleUser ? $0 : nil }
         do {
-            return await asked(try await client.askToDelete(identityToken: proof.identityToken, nonce: proof.nonce), of: account)
+            return await asked(try await soon { [client] in
+                try await client.askToDelete(identityToken: proof.identityToken, nonce: proof.nonce)
+            }, of: account)
         } catch KitError.noAccount {
             return .noAccount
         } catch {
             return .failed
         }
+    }
+
+    /// The answer, or an error once the time for a delete has run out.
+    private func soon(_ ask: @escaping @Sendable () async throws -> DeletionAsked) async throws -> DeletionAsked {
+        let asking = Task { try await ask() }
+        let wait = wait
+        let timer = Task {
+            await wait(Self.patienceForADelete)
+            if !Task.isCancelled { asking.cancel() }
+        }
+        defer { timer.cancel() }
+        return try await asking.value
     }
 
     /// The service has ended every sign-in of theirs, so there is no sign-out to send.
@@ -336,21 +365,22 @@ actor KitSession {
 
     // MARK: What was left waiting
 
-    /// Sends sign-outs, asks about deletions, then sends comments. True when a deletion is newly done.
-    func finishWaiting() async -> Bool {
-        var newlyDone = false
-        if signInWithApple {
-            for token in own.endedTokens() { await tellEnded(token) }
-            for receipt in own.receipts() {
-                guard (try? await client.isDeleted(receipt: receipt)) == true else { continue }
-                // Another call may have been told first.
-                guard own.receipts().contains(receipt) else { continue }
-                own.removeReceipt(receipt)
-                newlyDone = true
-            }
+    /// Tells the service of sign-outs, then asks about deletions and gives the receipts of those that are done. They are
+    /// kept, and given again next time, until `forgetDeletions`.
+    func finishWaiting() async -> [String] {
+        guard signInWithApple else { return [] }
+        for token in own.endedTokens() { await tellEnded(token) }
+        var done: [String] = []
+        for receipt in own.receipts() where (try? await client.isDeleted(receipt: receipt)) == true {
+            done.append(receipt)
         }
-        await sendWaiting()
-        return newlyDone
+        return done
+    }
+
+    /// The person has been told.
+    func forgetDeletions(_ receipts: [String]) {
+        guard signInWithApple else { return }
+        for receipt in receipts { own.removeReceipt(receipt) }
     }
 
     /// Sends the comments that are waiting, and acts on any sign-in refused on the way.

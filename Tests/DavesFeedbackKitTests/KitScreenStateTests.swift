@@ -107,7 +107,7 @@ struct KitScreenStateTests {
 
     // MARK: Sign in with Apple
 
-    private static let sarah = KitAccess.ready(signedInAs: "Sarah")
+    private static let sarah = KitAccess.ready(signedInAs: "Sarah", personId: "sarah")
 
     private static func apple(_ access: KitAccess = sarah) -> KitScreenState {
         var s = KitScreenState(signInWithApple: true)
@@ -167,6 +167,11 @@ struct KitScreenStateTests {
         #expect(s.leaving == .close && s.canClose)
         s.text = "Hi"
         #expect(s.leaving == .ask)
+        var t = Self.apple()
+        _ = t.startDeleting()
+        #expect(t.leaving == .stay && !t.canClose)
+        t.deleteFinished(.failed, access: Self.sarah)
+        #expect(t.leaving == .close)
     }
 
     @Test func cancellingApplesSheetSaysNothing() {
@@ -241,12 +246,80 @@ struct KitScreenStateTests {
         #expect(s.panel == .join(apple: true) && s.note == .none && s.text == "Hi" && !s.sending)
     }
 
-    /// Someone else's sign-in, or one that can't be read just now: Send must not simply seem to do nothing.
+    /// A sign-in that can't be read just now, say: Send must not simply seem to do nothing.
     @Test(arguments: [SendOutcome.needsJoin, .refused])
     func aSendThatStoppedThoughTheyAreSignedInSaysSo(outcome: SendOutcome) {
         var s = Self.apple(); s.choose(.comment); s.text = "Hi"; s.sending = true
-        s.sendFinished(outcome, access: .ready(signedInAs: nil))
+        s.sendFinished(outcome, access: Self.sarah)
         #expect(s.panel == .writing && s.note == .notSaved && s.canSend)
+    }
+
+    // MARK: Whose words they are
+
+    private static let shared = KitAccess.ready(signedInAs: nil)
+    private static let tom = KitAccess.ready(signedInAs: "Tom", personId: "tom")
+
+    private static func draft(as access: KitAccess) -> KitScreenState {
+        var s = apple(access); s.tap(at: .init(x: 0.2, y: 0.3)); s.text = "Too bright"
+        return s
+    }
+
+    private static func isHeldForAJoin(_ s: KitScreenState) -> Bool {
+        s.panel == .join(apple: true) && !s.canSend && !s.takesTaps && !s.showsBack && !s.showsPointHint
+            && s.text == "Too bright" && s.pinToSend == .init(x: 0.2, y: 0.3) && s.leaving == .ask
+    }
+
+    /// By a check in the background or a revoke, by a Send, by a refusal and the app coming back, and by way of nobody.
+    @Test(arguments: [(sarah, shared), (sarah, tom), (shared, sarah),
+                      (sarah, .ready(signedInAs: "Sarah", personId: "another sarah"))])
+    func aDraftNeverPassesQuietlyToAnotherSignIn(writer: KitAccess, other: KitAccess) {
+        var checked = Self.draft(as: writer); checked.accessChanged(other)
+        #expect(Self.isHeldForAJoin(checked))
+        var sent = Self.draft(as: writer); sent.sending = true; sent.sendFinished(.needsJoin, access: other)
+        #expect(Self.isHeldForAJoin(sent) && sent.note == .none)
+        var refused = Self.draft(as: writer); refused.accessChanged(.refused); refused.accessChanged(other)
+        #expect(Self.isHeldForAJoin(refused))
+        var signedOut = Self.draft(as: writer); signedOut.accessChanged(.join(apple: true)); signedOut.accessChanged(other)
+        #expect(Self.isHeldForAJoin(signedOut))
+        // Their own sign-in back again: theirs to send.
+        checked.accessChanged(writer)
+        #expect(checked.panel == .writing && checked.canSend)
+    }
+
+    @Test func aDraftLeftBehindAtSignOutIsHeldToo() {
+        var s = Self.draft(as: Self.sarah); s.back(); s.accessChanged(Self.shared)
+        #expect(s.panel == .join(apple: true) && s.text == "Too bright" && s.signedInAs == nil)
+    }
+
+    @Test func joiningFromTheScreenMakesTheWordsTheirs() {
+        var s = Self.draft(as: Self.sarah); s.accessChanged(Self.shared)
+        _ = s.askApple(); _ = s.startJoining(); s.joinFinished(.joined, access: Self.tom)
+        #expect(s.panel == .writing && s.canSend && s.text == "Too bright")
+        s.accessChanged(Self.shared)
+        #expect(Self.isHeldForAJoin(s))
+    }
+
+    @Test func aJoinThatFailedLeavesTheWordsHeldAndSaysWhy() {
+        for now in [Self.shared, Self.tom] {
+            var s = Self.draft(as: Self.sarah); s.accessChanged(Self.shared)
+            _ = s.startJoining(); s.joinFinished(.offline, access: now)
+            #expect(Self.isHeldForAJoin(s) && s.problem == KitWords.signInOffline)
+        }
+    }
+
+    @Test func withNoWordsThereIsNoDraftToHold() {
+        var s = Self.apple(); s.choose(.comment); s.text = " \n"; s.accessChanged(Self.shared)
+        #expect(s.panel == .writing && s.takesTaps)
+        s.text = "Hi"
+        #expect(s.canSend)
+        s.text = ""; s.accessChanged(Self.sarah); s.text = "Hello"
+        #expect(s.canSend)
+    }
+
+    /// Typed while refused, so under nobody's sign-in.
+    @Test func wordsStartedWhileRefusedBelongToNobody() {
+        var s = Self.apple(); s.choose(.comment); s.accessChanged(.refused); s.text = "Hi"; s.accessChanged(Self.shared)
+        #expect(s.panel == .join(apple: true) && !s.canSend)
     }
 
     // MARK: Signed in as, and deleting

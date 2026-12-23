@@ -27,7 +27,11 @@ struct KitScreenState: Equatable, Sendable {
 
     let signInWithApple: Bool
     var step: Step = .choosing
-    var text = ""
+    var text = "" {
+        didSet {
+            if !hasWords { writer = nil } else if writer == nil { writer = whoIsHere }
+        }
+    }
     var pin: KitComment.Pin?
     var sending = false
     /// What was chosen last, kept after going back, so "Discard this idea?" names the right thing.
@@ -39,10 +43,31 @@ struct KitScreenState: Equatable, Sendable {
     /// Why a join or a delete didn't work, in the kit's words.
     private(set) var problem: String?
     private(set) var deletesBy: Date?
+    /// Whose sign-in the words were started under. Nil when there are none.
+    private var writer: Writer?
     /// Counts the times Apple was asked, so an old wait never ends a newer one.
     private(set) var asks = 0
 
     init(signInWithApple: Bool = false) { self.signInWithApple = signInWithApple }
+
+    // MARK: Whose words they are
+
+    private enum Writer: Equatable, Sendable { case person(String), sharedPass, nobody }
+
+    private var whoIsHere: Writer {
+        guard case .ready(_, let personId) = access else { return .nobody }
+        return personId.map(Writer.person) ?? .sharedPass
+    }
+
+    /// The sign-in changed under words already written, perhaps to somebody else's. They are kept, but only go once
+    /// the person joins from here, which makes the words theirs.
+    private var needsOwner: Bool {
+        guard signInWithApple, case .ready = access, let writer else { return false }
+        return writer != whoIsHere
+    }
+
+    /// `access`, as far as the words on the screen are concerned.
+    private var accessForWords: KitAccess? { needsOwner ? .join(apple: true) : access }
 
     // MARK: Choosing and writing
 
@@ -74,7 +99,7 @@ struct KitScreenState: Equatable, Sendable {
 
     var canSend: Bool {
         guard case .writing = step, !sending, work == nil else { return false }
-        switch access {
+        switch accessForWords {
         case .refused, .join(apple: true): return false
         case .join(apple: false), .ready, nil: return hasWords
         }
@@ -93,9 +118,9 @@ struct KitScreenState: Equatable, Sendable {
         return hasWords && deletesBy == nil ? .ask : .close
     }
 
-    /// Not mid-send: a cancelled comment must never go anyway. Nor while Apple's sheet is up, or its answer would be lost.
-    /// A join or a delete already on its way finishes without the screen.
-    var canClose: Bool { !sending && work != .askingApple }
+    /// Not mid-send: a cancelled comment must never go anyway. Nor while Apple's sheet is up, or its answer would be lost,
+    /// nor during a delete, whose answer they must see. A join already on its way finishes without the screen.
+    var canClose: Bool { !sending && work != .askingApple && work != .deleting }
 
     // MARK: Sending
 
@@ -113,7 +138,7 @@ struct KitScreenState: Equatable, Sendable {
         case .needsJoin where !signInWithApple: note = .needsJoin
         case .needsJoin, .refused:
             // Usually there is a panel to say why. When there isn't, Send must not seem to have done nothing.
-            if case .ready = access { note = .notSaved } else { note = .none }
+            if case .ready = accessForWords { note = .notSaved } else { note = .none }
         }
     }
 
@@ -168,7 +193,8 @@ struct KitScreenState: Equatable, Sendable {
     mutating func joinFinished(_ result: JoinResult, access now: KitAccess) {
         work = nil
         accessChanged(now)
-        guard case .join = now else { return }
+        if result == .joined, case .ready = now, writer != nil { writer = whoIsHere }
+        guard case .join = accessForWords else { return }
         switch result {
         case .joined: break
         case .refused: problem = KitWords.noCommentingHere
@@ -189,7 +215,7 @@ struct KitScreenState: Equatable, Sendable {
 
     /// Someone signed in here deletes with that sign-in; anyone else has to show Apple who they are.
     var deletesWithOwnSignIn: Bool {
-        if case .ready = access { true } else { false }
+        if case .ready(_, _?) = access { true } else { false }
     }
 
     // MARK: What shows
@@ -206,7 +232,7 @@ struct KitScreenState: Equatable, Sendable {
 
     var panel: Panel {
         if let deletesBy { return .deletionAsked(by: deletesBy) }
-        switch access {
+        switch accessForWords {
         case .join(let apple): return .join(apple: apple)
         case .refused: return step == .choosing ? .refused : .writing
         case .ready: return step == .choosing ? .choosing : .writing
@@ -216,7 +242,7 @@ struct KitScreenState: Equatable, Sendable {
 
     /// The name for "Signed in as", which only shows while choosing.
     var signedInAs: String? {
-        guard panel == .choosing, case .ready(let name) = access else { return nil }
+        guard panel == .choosing, case .ready(let name, _) = access else { return nil }
         return name
     }
 
@@ -224,7 +250,7 @@ struct KitScreenState: Equatable, Sendable {
     var showsBack: Bool { panel == .writing && !isRefused }
 
     var takesTaps: Bool {
-        guard case .ready = access, work == nil, deletesBy == nil else { return false }
+        guard case .ready = accessForWords, work == nil, deletesBy == nil else { return false }
         return step != .writing(.idea)
     }
 
@@ -248,5 +274,5 @@ struct KitScreenState: Equatable, Sendable {
     var showsPointHint: Bool { step == .writing(.comment) && !hidesTopWords && !isRefused }
 
     /// The Apple and deletion panels take over the screen; the words wait behind them.
-    private var hidesTopWords: Bool { deletesBy != nil || access == .join(apple: true) }
+    private var hidesTopWords: Bool { deletesBy != nil || accessForWords == .join(apple: true) }
 }

@@ -450,7 +450,7 @@ struct KitScreen: View {
         }
     }
 
-    /// Carries on if the screen is closed meanwhile.
+    /// The screen stays until this is answered, but it finishes even if the app takes the screen away.
     private func delete(_ ask: @escaping @Sendable (KitSession) async -> DeleteResult) {
         guard state.startDeleting() else { return }
         Task { [session, accessNews] in

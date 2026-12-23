@@ -73,7 +73,7 @@ struct KitSessionTests {
         #expect(await session.join(Self.proof(name: "Sarah"), deviceName: "iPhone") == .joined)
         #expect(phone.account == Self.sarah)
         #expect(phone.own.unfinished(appleUser: "a1") == nil)
-        #expect(await session.access() == .ready(signedInAs: "Sarah"))
+        #expect(await session.access() == .ready(signedInAs: "Sarah", personId: "sarah"))
         #expect(phone.shared.card(siteId: "s1")?.latestBuildId == "b1")
         #expect(phone.asked == ["POST /api/join/apple none", "GET \(Self.cardPath) sarahs"])
         let sent = try body(phone.net.seen[0])
@@ -207,7 +207,7 @@ struct KitSessionTests {
         #expect(await session.join(Self.proof(name: "Sarah"), deviceName: "iPhone") == .joined)
         #expect(phone.shared.card(siteId: "s1") == nil)
         letGo.finish()
-        #expect(await session.check() == .ready(signedInAs: "Sarah"))
+        #expect(await session.check() == .ready(signedInAs: "Sarah", personId: "sarah"))
         #expect(phone.shared.card(siteId: "s1")?.latestBuildId == "b1")
     }
 
@@ -217,7 +217,7 @@ struct KitSessionTests {
         phone.net.queue(.status(403, Self.error("blocked")), .status(200, Self.joined), .status(200, Self.card))
         #expect(await session.join(Self.proof("a2"), deviceName: "iPhone") == .refused)
         #expect(await session.join(Self.proof(name: "Sarah"), deviceName: "iPhone") == .joined)
-        #expect(await session.access() == .ready(signedInAs: "Sarah"))
+        #expect(await session.access() == .ready(signedInAs: "Sarah", personId: "sarah"))
     }
 
     @Test func joiningOverAnotherSignInEndsTheOldOneWithoutWaitingForIt() async {
@@ -273,7 +273,7 @@ struct KitSessionTests {
         phone.net.queue(.status(status, "{}"))
         #expect(await session.check() == .ready(signedInAs: nil))
         #expect(await session.maySend())
-        #expect(await session.finishWaiting() == false)
+        #expect(await session.finishWaiting() == [])
         await session.signOut()
         await session.appleRevoked(appleUser: "a1")
         #expect(await session.join(Self.proof(), deviceName: "iPhone") == .failed)
@@ -390,9 +390,9 @@ struct KitSessionTests {
         let bytes = OwnStoreTests.LockableBytes()
         let phone = Phone(Self.sarah, shared: "shared", own: KeychainOwnStore(bytes: bytes))
         let session = phone.session()
-        #expect(await session.access() == .ready(signedInAs: "Sarah"))
+        #expect(await session.access() == .ready(signedInAs: "Sarah", personId: "sarah"))
         bytes.locked = true
-        #expect(await session.access() == .ready(signedInAs: "Sarah"))
+        #expect(await session.access() == .ready(signedInAs: "Sarah", personId: "sarah"))
         #expect(await phone.session().access() == .join(apple: true))
         #expect(await session.maySend() == false)
         #expect(await session.delete() == .failed)
@@ -412,7 +412,7 @@ struct KitSessionTests {
         newer.token = "sarahs-new"
         phone.net.during(Self.cardPath) { [newer] in phone.own.setAccount(newer) }
         phone.net.queue(.status(status, Self.error(code)), .status(200, Self.card))
-        #expect(await session.check() == .ready(signedInAs: "Sarah"))
+        #expect(await session.check() == .ready(signedInAs: "Sarah", personId: "sarah"))
         #expect(phone.account == newer)
         #expect(await phone.waiting() == ["s1"])
     }
@@ -436,7 +436,7 @@ struct KitSessionTests {
             #expect(await session.join(Self.proof(name: "Sarah"), deviceName: "iPhone") == .joined)
         }
         phone.net.queue(.status(200, Self.joined), .status(200, Self.card), .status(404, "{}"), .status(200, Self.card))
-        #expect(await session.check() == .ready(signedInAs: "Sarah"))
+        #expect(await session.check() == .ready(signedInAs: "Sarah", personId: "sarah"))
         #expect(phone.account == Self.sarah)
         #expect(phone.shared.card(siteId: "s1")?.latestBuildId == "b1")
         // What was learnt about the shared pass still holds.
@@ -474,9 +474,9 @@ struct KitSessionTests {
 
         let next = phone.session()
         phone.net.queue(.status(503, "{}"), .status(status, "{}"))
-        #expect(await next.finishWaiting() == false)
+        #expect(await next.finishWaiting() == [])
         #expect(phone.own.endedTokens() == ["sarahs"])
-        #expect(await next.finishWaiting() == false)
+        #expect(await next.finishWaiting() == [])
         #expect(phone.own.endedTokens().isEmpty)
         #expect(phone.asked == Array(repeating: "POST /api/sign-out sarahs", count: 3))
     }
@@ -510,7 +510,7 @@ struct KitSessionTests {
         let session = phone.session()
         await session.appleRevoked(appleUser: "a1")
         #expect(phone.account == Self.tom)
-        #expect(await session.access() == .ready(signedInAs: "Tom"))
+        #expect(await session.access() == .ready(signedInAs: "Tom", personId: "tom"))
     }
 
     // MARK: Deleting
@@ -533,13 +533,14 @@ struct KitSessionTests {
         let next = phone.session()
         phone.net.queue(.failure(.notConnectedToInternet), .status(503, "{}"), .status(200, #"{"done":false}"#),
                         .status(200, #"{"done":true}"#))
-        #expect(await next.finishWaiting() == false)
-        #expect(await next.finishWaiting() == false)
-        #expect(await next.finishWaiting() == false)
+        #expect(await next.finishWaiting() == [])
+        #expect(await next.finishWaiting() == [])
+        #expect(await next.finishWaiting() == [])
         #expect(phone.own.receipts() == ["r1"])
-        #expect(await next.finishWaiting() == true)
+        #expect(await next.finishWaiting() == ["r1"])
+        await next.forgetDeletions(["r1"])
         #expect(phone.own.receipts().isEmpty)
-        #expect(await next.finishWaiting() == false)
+        #expect(await next.finishWaiting() == [])
         #expect(phone.asked == ["POST /api/my/account/delete sarahs"] + Array(repeating: "GET /api/deletions/r1 none", count: 4))
     }
 
@@ -640,7 +641,10 @@ struct KitSessionTests {
         await phone.write("s1", by: "sarah")
         let session = phone.session()
         phone.net.queue(.status(204, ""), .status(200, #"{"done":true}"#), .status(401, "{}"))
-        #expect(await session.finishWaiting())
+        #expect(await session.finishWaiting() == ["r1"])
+        // Told of the deletion before any comment is sent.
+        #expect(phone.asked == ["POST /api/sign-out old", "GET /api/deletions/r1 none"])
+        await session.sendWaiting()
         #expect(phone.asked == ["POST /api/sign-out old", "GET /api/deletions/r1 none", "PUT /api/comments/s1 sarahs"])
         #expect(await session.access() == .join(apple: true))
         #expect(await phone.waiting() == ["s1"])
@@ -651,7 +655,7 @@ struct KitSessionTests {
         await phone.write("s1", by: "sarah")
         let session = phone.session()
         phone.net.queue(.status(403, Self.error("no_access")))
-        _ = await session.finishWaiting()
+        await session.sendWaiting()
         #expect(await session.access() == .refused)
         #expect(phone.account == nil)
         #expect(await phone.waiting().isEmpty)
@@ -663,7 +667,7 @@ struct KitSessionTests {
         await phone.write("x1", by: nil)
         let session = phone.session()
         phone.net.queue(.status(status, "{}"))
-        _ = await session.finishWaiting()
+        await session.sendWaiting()
         #expect(await session.access() == .join(apple: true))
         #expect(await phone.waiting() == ["x1"])
     }
@@ -674,17 +678,77 @@ struct KitSessionTests {
         phone.net.during("/api/comments/s1") { phone.own.setAccount(Self.tom) }
         phone.net.queue(.status(403, Self.error("no_access")))
         let session = phone.session()
-        _ = await session.finishWaiting()
-        #expect(await session.access() == .ready(signedInAs: "Tom"))
+        await session.sendWaiting()
+        #expect(await session.access() == .ready(signedInAs: "Tom", personId: "tom"))
     }
 
-    @Test func finishingTwiceAtOnceTellsOfADeletionOnce() async {
+    /// The app was closed, or the note was cut short.
+    @Test func aFinishedDeletionIsToldAgainUntilItHasBeenShown() async {
         let phone = Phone()
         phone.own.addReceipt("r1")
-        let session = phone.session()
-        phone.net.during("/api/deletions/r1") { #expect(await session.finishWaiting()) }
         phone.net.queue(.status(200, #"{"done":true}"#), .status(200, #"{"done":true}"#))
-        #expect(await session.finishWaiting() == false)
+        #expect(await phone.session().finishWaiting() == ["r1"])
+        let next = phone.session()
+        #expect(await next.finishWaiting() == ["r1"])
+        await next.forgetDeletions(["r1"])
+        #expect(await phone.session().finishWaiting() == [])
+        #expect(phone.asked.count == 2)
+    }
+
+    // MARK: One thing at a time
+
+    @Test func whileADeleteRunsNothingElseOfTheirsStarts() async {
+        let phone = Phone(Self.sarah)
+        let session = phone.session()
+        phone.net.during("/api/my/account/delete") {
+            #expect(await session.join(Self.proof("a2", name: "Tom"), deviceName: "iPhone") == .failed)
+            #expect(await session.delete() == .failed)
+            #expect(await session.delete(with: Self.proof()) == .failed)
+            #expect(await session.maySend() == false)
+        }
+        phone.net.queue(.status(503, "{}"), .status(200, Self.card))
+        #expect(await session.delete() == .failed)
+        #expect(phone.asked == ["POST /api/my/account/delete sarahs"])
+        #expect(phone.own.unfinished(appleUser: "a2")?.name == "Tom")
+        // And the way is clear again.
+        #expect(await session.maySend())
+    }
+
+    @Test func whileAJoinRunsADeleteIsRefused() async {
+        let phone = Phone()
+        let session = phone.session()
+        phone.net.during("/api/join/apple") {
+            #expect(await session.delete() == .failed)
+            #expect(await session.delete(with: Self.proof()) == .failed)
+        }
+        phone.net.queue(.status(200, Self.joined), .status(200, Self.card), .status(202, Self.asked))
+        #expect(await session.join(Self.proof(), deviceName: "iPhone") == .joined)
+        #expect(await session.delete() == .asked(by: Self.deletesBy))
+    }
+
+    @Test func aSendDuringADeleteIsStoppedEvenWithAnAnswerFromTheService() async {
+        let phone = Phone(Self.sarah)
+        let session = phone.session()
+        phone.net.during("/api/my/account/delete") {
+            phone.net.queue(.status(200, Self.card))
+            #expect(await session.check() == .ready(signedInAs: "Sarah", personId: "sarah"))
+            #expect(await session.readyToSend(showing: .ready(signedInAs: "Sarah", personId: "sarah")) == .needsJoin)
+        }
+        _ = await session.delete()
+    }
+
+    @Test(arguments: [true, false])
+    func aDeleteGivesUpAfterFifteenSeconds(ownSignIn: Bool) async {
+        let waits = Waits()
+        let phone = Phone(ownSignIn ? Self.sarah : nil)
+        phone.net.during(ownSignIn ? "/api/my/account/delete" : "/api/account/delete/apple") {
+            try? await Task.sleep(for: .seconds(1))
+        }
+        phone.net.queue(.status(202, Self.asked))
+        let session = phone.session { waits.add($0) }
+        #expect(await (ownSignIn ? session.delete() : session.delete(with: Self.proof())) == .failed)
+        #expect(waits.all == [.seconds(15)])
+        #expect(phone.account == (ownSignIn ? Self.sarah : nil))
         #expect(phone.own.receipts().isEmpty)
     }
 
@@ -695,7 +759,7 @@ struct KitSessionTests {
     @Test func sendAsksTheServiceFirstAndGivesTheSenderAndTheBuild() async {
         let phone = Phone(Self.sarah, shared: "shared")
         phone.net.queue(.status(200, Self.card))
-        #expect(await phone.session().readyToSend(showing: .ready(signedInAs: "Sarah")) == Self.ready)
+        #expect(await phone.session().readyToSend(showing: .ready(signedInAs: "Sarah", personId: "sarah")) == Self.ready)
         #expect(phone.asked == ["GET \(Self.cardPath) sarahs"])
         let guest = Phone(shared: "shared")
         guest.net.queue(.status(200, Self.card))
@@ -705,10 +769,10 @@ struct KitSessionTests {
     @Test func aRefusalStopsASend() async {
         let phone = Phone(Self.sarah)
         phone.net.queue(.status(403, Self.error("no_access")))
-        #expect(await phone.session().readyToSend(showing: .ready(signedInAs: "Sarah")) == .refused)
+        #expect(await phone.session().readyToSend(showing: .ready(signedInAs: "Sarah", personId: "sarah")) == .refused)
         let ended = Phone(Self.sarah)
         ended.net.queue(.status(401, "{}"))
-        #expect(await ended.session().readyToSend(showing: .ready(signedInAs: "Sarah")) == .needsJoin)
+        #expect(await ended.session().readyToSend(showing: .ready(signedInAs: "Sarah", personId: "sarah")) == .needsJoin)
     }
 
     /// Her sign-in has ended, and the phone's shared pass, maybe someone else's, takes its place.
@@ -716,33 +780,44 @@ struct KitSessionTests {
         let phone = Phone(Self.sarah, shared: "shared")
         let session = phone.session()
         phone.net.queue(.status(401, "{}"), .status(200, Self.card))
-        #expect(await session.readyToSend(showing: .ready(signedInAs: "Sarah")) == .needsJoin)
-        // Seen by the guest and sent again, it goes.
-        phone.net.queue(.status(200, Self.card))
-        #expect(await session.readyToSend(showing: await session.access()) == .ready(sender: nil, buildId: "b1"))
+        #expect(await session.readyToSend(showing: .ready(signedInAs: "Sarah", personId: "sarah")) == .needsJoin)
+        // The draft stays hers: Send stays off, however often she tries, until somebody joins.
+        var screen = KitScreenState(signInWithApple: true)
+        screen.accessChanged(.ready(signedInAs: "Sarah", personId: "sarah"))
+        screen.choose(.comment); screen.text = "Too bright"; screen.sending = true
+        screen.sendFinished(.needsJoin, access: await session.access())
+        #expect(await session.access() == .ready(signedInAs: nil))
+        #expect(!screen.canSend && screen.panel == .join(apple: true) && screen.text == "Too bright")
     }
 
     @Test func somebodyElseSigningInDuringASendStopsIt() async {
         let phone = Phone(Self.sarah)
         phone.net.during(Self.cardPath) { phone.own.setAccount(Self.tom) }
         phone.net.queue(.status(200, Self.card))
-        #expect(await phone.session().readyToSend(showing: .ready(signedInAs: "Sarah")) == .needsJoin)
+        #expect(await phone.session().readyToSend(showing: .ready(signedInAs: "Sarah", personId: "sarah")) == .needsJoin)
+    }
+
+    @Test func anotherPersonOfTheSameNameIsStillAnotherPerson() async {
+        let phone = Phone(KitAccount(token: "sarahs2", personId: "sarah2", name: "Sarah", appleUser: "a3"))
+        phone.net.queue(.status(200, Self.card))
+        let session = phone.session()
+        #expect(await session.readyToSend(showing: .ready(signedInAs: "Sarah", personId: "sarah")) == .needsJoin)
     }
 
     @Test func withNoBuildYetItAsksOnceMoreAndThenSaysSo() async {
         let phone = Phone(Self.sarah)
         phone.net.queue(.failure(.notConnectedToInternet), .status(200, Self.card))
-        #expect(await phone.session().readyToSend(showing: .ready(signedInAs: "Sarah")) == Self.ready)
+        #expect(await phone.session().readyToSend(showing: .ready(signedInAs: "Sarah", personId: "sarah")) == Self.ready)
         let offline = Phone(Self.sarah)
         offline.net.queue(.failure(.notConnectedToInternet), .failure(.notConnectedToInternet))
-        #expect(await offline.session().readyToSend(showing: .ready(signedInAs: "Sarah")) == .noBuild)
+        #expect(await offline.session().readyToSend(showing: .ready(signedInAs: "Sarah", personId: "sarah")) == .noBuild)
     }
 
     /// The comment would otherwise be saved just after her others were thrown away.
     @Test func aRefusalWhileWaitingForTheBuildStopsTheSend() async {
         let phone = Phone(Self.sarah)
         phone.net.queue(.failure(.notConnectedToInternet), .status(403, Self.error("no_access")))
-        #expect(await phone.session().readyToSend(showing: .ready(signedInAs: "Sarah")) == .refused)
+        #expect(await phone.session().readyToSend(showing: .ready(signedInAs: "Sarah", personId: "sarah")) == .refused)
     }
 
     @Test func aSlowServiceHoldsASendForTwoSecondsOrTenWithoutABuild() async {
@@ -750,7 +825,7 @@ struct KitSessionTests {
         let phone = Phone(Self.sarah)
         phone.net.during(Self.cardPath) { try? await Task.sleep(for: .seconds(1)) }
         let session = phone.session { waits.add($0) }
-        #expect(await session.readyToSend(showing: .ready(signedInAs: "Sarah")) == .noBuild)
+        #expect(await session.readyToSend(showing: .ready(signedInAs: "Sarah", personId: "sarah")) == .noBuild)
         #expect(waits.all == [.seconds(2), .seconds(10)])
     }
 

@@ -49,7 +49,11 @@ final class KitController {
     private let client: KitClient
     private let outbox: KitOutbox
     private let log = Logger(subsystem: "DavesFeedbackKit", category: "kit")
-    private var guardian = CaptureGuard()
+    private var guardian = CaptureGuard() {
+        didSet {
+            if guardian.isSheetUp != oldValue.isSheetUp { SentNote.sheet(up: guardian.isSheetUp) }
+        }
+    }
     private var started = false
     private weak var window: UIWindow?
     /// The open three-finger screen's way of hearing the next three-finger tap; nil when it isn't open.
@@ -103,9 +107,14 @@ final class KitController {
             }
             // A card that arrives now shows on the next launch.
             if signInWithApple {
+                // Apart, so that a slow card or comment never holds back news of a deletion.
+                Task.detached(priority: .utility) {
+                    let receipts = await session.finishWaiting()
+                    if !receipts.isEmpty { await self.tellOfDeletion(receipts) }
+                }
                 await session.check()
-                let deleted = await session.finishWaiting()
-                await self.finishedWaiting(accountDeleted: deleted)
+                await session.sendWaiting()
+                await self.accessNews.changed()  // the service may have ended their sign-in
                 return
             }
             do {
@@ -120,11 +129,12 @@ final class KitController {
 
     // MARK: Sign in with Apple
 
-    private func finishedWaiting(accountDeleted: Bool) {
-        accessNews.changed()  // the service may have ended their sign-in
-        guard accountDeleted else { return }
-        let note = NoteLine.Note.accountDeleted
-        SentNote.show(note.text, for: note.shownFor, in: window?.windowScene)
+    /// The receipts are forgotten once the note has been seen; until then the next launch asks again.
+    private func tellOfDeletion(_ receipts: [String]) {
+        let session = session
+        SentNote.showDeleted(in: window?.windowScene) {
+            Task { await session.forgetDeletions(receipts) }
+        }
     }
 
     /// Hears that the app has been opened again, and that someone has stopped using their Apple ID with it.
@@ -165,7 +175,6 @@ final class KitController {
         // With the three-finger screen already up, the card waits for the next launch (it isn't marked seen).
         guard let window, !guardian.isSheetUp else { return }
         guardian.sheetOpened()
-        SentNote.sheet(up: true)
         let link = SheetLink()
         let card = WelcomeCard(welcome: welcome) { link.controller?.dismiss(animated: true) }
         let hosting = KitSheetController(rootView: card) { [weak self] in self?.sheetClosed() }
@@ -198,7 +207,6 @@ final class KitController {
     func trigger() {
         guard let window = window ?? Self.keyWindow() else { return }
         guard guardian.take(at: Date()) else { return }
-        SentNote.sheet(up: true)
         // The picture is taken before anything of the kit's is on screen.
         guard let capture = CaptureWindow.capture(window) else { guardian.sheetClosed(); return }
         let image = capture.image
@@ -350,7 +358,6 @@ final class KitController {
     private func sheetClosed() {
         leaveRequests = nil
         guardian.sheetClosed()
-        SentNote.sheet(up: false)
         reclaimFocus?()
     }
 
