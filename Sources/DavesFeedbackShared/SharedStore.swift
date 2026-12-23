@@ -1,5 +1,4 @@
 import Foundation
-import Security
 
 /// Everything the apps and Dave's Feedback share on one phone.
 public protocol SharedStoring: Sendable {
@@ -35,10 +34,12 @@ public final class KeychainSharedStore: SharedStoring, @unchecked Sendable {
     public static let teamGroup = "FHC8TY7TG6.com.dwpope.shared"
     static let service = "com.dwpope.shared"
 
-    private let accessGroup: String?
+    private let box: KeychainBox
     private let lock = NSLock()
     /// Nil means no access group attribute, which is what tests on the Mac use.
-    public init(accessGroup: String? = KeychainSharedStore.teamGroup) { self.accessGroup = accessGroup }
+    public init(accessGroup: String? = KeychainSharedStore.teamGroup) {
+        box = KeychainBox(service: Self.service, accessGroup: accessGroup)
+    }
 
     public func pass() -> String? { lock.withLock { read(String.self, account: "pass") } }
     public func setPass(_ pass: String?) { lock.withLock { write(pass, account: "pass") } }
@@ -49,50 +50,22 @@ public final class KeychainSharedStore: SharedStoring, @unchecked Sendable {
 
     public func removeAll() {
         lock.withLock {
-            var request = baseQuery()
-            request[kSecReturnAttributes as String] = true
-            request[kSecMatchLimit as String] = kSecMatchLimitAll
-            var found: CFTypeRef?
-            guard SecItemCopyMatching(request as CFDictionary, &found) == errSecSuccess,
-                  let items = found as? [[String: Any]] else { return }
-            for account in items.compactMap({ $0[kSecAttrAccount as String] as? String })
-            where account == "pass" || account.hasPrefix("card.") {
-                SecItemDelete(query(account: account) as CFDictionary)
+            for account in (try? box.accounts()) ?? [] where account == "pass" || account.hasPrefix("card.") {
+                box.write(nil, account: account)
             }
         }
     }
 
-    private func baseQuery() -> [String: Any] {
-        var request: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: Self.service]
-        if let accessGroup { request[kSecAttrAccessGroup as String] = accessGroup }
-        return request
-    }
-
-    private func query(account: String) -> [String: Any] {
-        var request = baseQuery()
-        request[kSecAttrAccount as String] = account
-        return request
-    }
-
     private func read<T: Decodable>(_ type: T.Type, account: String) -> T? {
-        var request = query(account: account)
-        request[kSecReturnData as String] = true
-        request[kSecMatchLimit as String] = kSecMatchLimitOne
-        var found: CFTypeRef?
-        guard SecItemCopyMatching(request as CFDictionary, &found) == errSecSuccess, let data = found as? Data else { return nil }
+        guard let data = try? box.read(account: account) else { return nil }
         return try? Self.decoder.decode(T.self, from: data)
     }
 
-    /// Updates in place, adds when missing, and deletes for nil.
+    /// Deletes for nil.
     private func write<T: Encodable>(_ value: T?, account: String) {
-        guard let value else { SecItemDelete(query(account: account) as CFDictionary); return }
+        guard let value else { box.write(nil, account: account); return }
         guard let data = try? Self.encoder.encode(value) else { return }
-        let changes: [String: Any] = [kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock]
-        let status = SecItemUpdate(query(account: account) as CFDictionary, changes as CFDictionary)
-        guard status == errSecItemNotFound else { return }
-        var request = query(account: account)
-        request.merge(changes) { _, new in new }
-        SecItemAdd(request as CFDictionary, nil)
+        box.write(data, account: account)
     }
 
     private static var encoder: JSONEncoder { let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601; return e }

@@ -21,6 +21,13 @@ final class StubNetwork: @unchecked Sendable {
     private var seenRequests: [SeenRequest] = []
     private let key = UUID().uuidString
 
+    /// Runs on the loading thread before a request is answered, so a test can act while it is in flight.
+    var whileInFlight: (@Sendable (SeenRequest) -> Void)? {
+        get { lock.withLock { hook } }
+        set { lock.withLock { hook = newValue } }
+    }
+    private var hook: (@Sendable (SeenRequest) -> Void)?
+
     var seen: [SeenRequest] { lock.withLock { seenRequests } }
 
     func queue(_ reply: Reply...) { lock.withLock { replies.append(contentsOf: reply) } }
@@ -39,6 +46,7 @@ final class StubNetwork: @unchecked Sendable {
             path: request.url?.path ?? "",
             headers: request.allHTTPHeaderFields ?? [:],
             body: StubURLProtocol.body(of: request))
+        whileInFlight?(seenRequest)
         return lock.withLock {
             seenRequests.append(seenRequest)
             return replies.isEmpty ? .status(500, "{}") : replies.removeFirst()

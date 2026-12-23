@@ -1,6 +1,6 @@
 import Foundation
 
-/// Every word the kit shows a guest. Dave's voice, plain English. `KitWordsTests` pins them.
+/// Every word the kit shows a guest. Dave's voice, plain English. `KitWordsTests` and `KitAppleWordsTests` pin them.
 enum KitWords {
     // Writing a comment
     static let textPlaceholder = "What's on your mind?"
@@ -69,9 +69,10 @@ enum KitWords {
         "Signed in as \(name)"
     }
 
-    /// The day and month in the phone's own calendar, in the order its locale puts them.
-    static func deletionAsked(by date: Date, locale: Locale = .autoupdatingCurrent) -> String {
-        let day = date.formatted(Date.FormatStyle(locale: locale, calendar: .autoupdatingCurrent).day().month(.wide))
-        return "You're signed out. I'll delete everything by \(day)."
+    /// The day and month as "6 January", in the phone's time zone.
+    static func deletionAsked(by date: Date, timeZone: TimeZone = .autoupdatingCurrent) -> String {
+        let style = Date.FormatStyle(locale: Locale(identifier: "en_GB"), calendar: Calendar(identifier: .gregorian),
+                                     timeZone: timeZone)
+        return "You're signed out. I'll delete everything by \(date.formatted(style.day().month(.wide)))."
     }
 }

@@ -22,11 +22,14 @@ struct KitAppleWordsTests {
         #expect(KitWords.nothingToDelete == "I can't find an account to delete.")
     }
 
-    @Test func askedNamesTheDayAndMonth() throws {
-        let day = try #require(Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 6, hour: 12)))
-        #expect(KitWords.deletionAsked(by: day, locale: Locale(identifier: "en_GB"))
+    @Test func askedNamesTheDayAndMonthInThePhonesTimeZone() throws {
+        // Late on the 5th in London is already the 6th in Auckland.
+        let date = try #require(ISO8601DateFormatter().date(from: "2027-01-05T23:30:00Z"))
+        let london = try #require(TimeZone(identifier: "Europe/London"))
+        let auckland = try #require(TimeZone(identifier: "Pacific/Auckland"))
+        #expect(KitWords.deletionAsked(by: date, timeZone: london)
+            == "You're signed out. I'll delete everything by 5 January.")
+        #expect(KitWords.deletionAsked(by: date, timeZone: auckland)
             == "You're signed out. I'll delete everything by 6 January.")
-        #expect(KitWords.deletionAsked(by: day, locale: Locale(identifier: "en_US"))
-            == "You're signed out. I'll delete everything by January 6.")
     }
 }

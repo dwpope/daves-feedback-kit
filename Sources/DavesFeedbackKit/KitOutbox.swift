@@ -5,15 +5,32 @@ import os
 /// `comment.json` and, if there is one, `screenshot.jpg`; the json is written last, so it is what makes a comment queued.
 /// The disk is written before anything touches the network.
 public actor KitOutbox {
+    /// A sign-in the service would not take during a flush, and whose it was.
+    public struct Refusal: Hashable, Sendable {
+        public enum Kind: Hashable, Sendable {
+            /// Their comments are kept for when they sign in again.
+            case signedOut
+            /// The app is closed to them, so their waiting comments are gone.
+            case noAccess
+        }
+        public var sender: String?
+        public var kind: Kind
+        public init(sender: String?, kind: Kind) { self.sender = sender; self.kind = kind }
+    }
+
     private let folder: URL
     private let client: KitClient
+    private let token: (@Sendable (String?) -> String?)?
     private let log = Logger(subsystem: "DavesFeedbackKit", category: "outbox")
     private var flushing = false
     private var again = false
 
-    public init(folder: URL, client: KitClient) {
+    /// `token` gives the sign-in for a comment's sender, or nil when there is none just now. Without it every
+    /// comment goes with the client's own pass, whoever wrote it.
+    public init(folder: URL, client: KitClient, token: (@Sendable (String?) -> String?)? = nil) {
         self.folder = folder
         self.client = client
+        self.token = token
     }
 
     /// Writes the comment (and picture) to disk, then tries to send everything waiting.
@@ -55,46 +72,84 @@ public actor KitOutbox {
         return found.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
     }
 
-    /// Sends what is waiting, in order. Safe to call often: a call made while sending asks for one more pass.
-    public func flush() async {
-        if flushing { again = true; return }
+    /// Removes everything this person has waiting, including a comment being sent right now.
+    public func discard(sender: String) {
+        for comment in waiting() where comment.sender == sender {
+            try? FileManager.default.removeItem(at: folder.appending(path: comment.id))
+        }
+    }
+
+    /// Sends what is waiting, in order, each with its own sender's sign-in, and says which sign-ins were refused.
+    /// Safe to call often: a call made while sending asks for one more pass and returns nothing itself.
+    @discardableResult
+    public func flush() async -> Set<Refusal> {
+        if flushing { again = true; return [] }
         flushing = true
+        var refusals: Set<Refusal> = []
         repeat {
             again = false
+            var stopped: Set<String?> = []
             for comment in waiting() {
-                guard await send(comment) else { break }
+                // It may have been discarded since the list was read.
+                let file = folder.appending(path: comment.id).appending(path: "comment.json")
+                guard FileManager.default.fileExists(atPath: file.path), !stopped.contains(comment.sender) else { continue }
+                // Read for each comment, so a sign-out stops the rest.
+                var pass: String?
+                if let token {
+                    guard let found = token(comment.sender) else { continue }
+                    pass = found
+                }
+                guard let error = await send(comment, token: pass) else { continue }
+                // Offline, or one pass for everything: the rest would fail the same way.
+                guard token != nil, [.needsJoin, .blocked, .noAccess].contains(error) else { break }
+                if error == .noAccess, let sender = comment.sender {
+                    discard(sender: sender)
+                    refusals.insert(Refusal(sender: sender, kind: .noAccess))
+                } else {
+                    stopped.insert(comment.sender)
+                    refusals.insert(Refusal(sender: comment.sender, kind: .signedOut))
+                }
             }
         } while again
         flushing = false
+        return refusals
     }
 
-    /// False means stop this pass: there is no connection or no pass, so the rest would fail the same way.
-    private func send(_ comment: KitComment) async -> Bool {
+    /// Nil means carry on with the next one. An error means this comment, and others like it, can't go just now.
+    private func send(_ comment: KitComment, token: String?) async -> KitError? {
         let dir = folder.appending(path: comment.id)
         do {
-            try await client.sendComment(comment)
+            if let token {
+                try await client.sendComment(comment, token: token)
+            } else {
+                try await client.sendComment(comment)
+            }
         } catch KitError.rejected(let status) {
             log.error("The service refused a comment (\(status)); dropping it")
             try? FileManager.default.removeItem(at: dir)
-            return true
+            return nil
         } catch KitError.server(let status) {
             log.notice("The service had a problem (\(status)); will retry")
-            return true  // that comment stays; later ones may still go
+            return nil  // that comment stays; later ones may still go
         } catch {
-            return false  // offline, needs a join, no access or blocked: kept
+            return error as? KitError ?? .offline  // offline, needs a join, no access or blocked: kept
         }
         if let jpeg = try? Data(contentsOf: dir.appending(path: "screenshot.jpg")) {
             do {
-                try await client.sendScreenshot(id: comment.id, jpeg: jpeg)
+                if let token {
+                    try await client.sendScreenshot(id: comment.id, jpeg: jpeg, token: token)
+                } else {
+                    try await client.sendScreenshot(id: comment.id, jpeg: jpeg)
+                }
             } catch KitError.rejected {
                 // Will never be accepted: the words are safe, so let the picture go.
             } catch KitError.server {
-                return true
+                return nil
             } catch {
-                return false
+                return error as? KitError ?? .offline
             }
         }
         try? FileManager.default.removeItem(at: dir)
-        return true
+        return nil
     }
 }

@@ -43,13 +43,16 @@ public struct KitComment: Codable, Equatable, Sendable {
     public var createdAt: String
     /// A comment on what is there, or an idea for the future.
     public var kind: Kind
+    /// Whose sign-in it was written under: the person's id, or nil for the shared pass (and for anything kit 1.0
+    /// or 1.1 queued). Kept on the phone, never sent.
+    public var sender: String?
 
     public enum Kind: String, Codable, Sendable { case comment, idea }
 
     public init(id: String, siteId: String, buildId: String, appBuild: String, text: String, pin: Pin?,
-                device: Device, createdAt: String, kind: Kind = .comment) {
+                device: Device, createdAt: String, kind: Kind = .comment, sender: String? = nil) {
         self.id = id; self.siteId = siteId; self.buildId = buildId; self.appBuild = appBuild
-        self.text = text; self.pin = pin; self.device = device; self.createdAt = createdAt; self.kind = kind
+        self.text = text; self.pin = pin; self.device = device; self.createdAt = createdAt; self.kind = kind; self.sender = sender
     }
 }
 
@@ -62,7 +65,8 @@ extension KitComment {
                   buildId: try c.decode(String.self, forKey: .buildId), appBuild: try c.decode(String.self, forKey: .appBuild),
                   text: try c.decode(String.self, forKey: .text), pin: try c.decodeIfPresent(Pin.self, forKey: .pin),
                   device: try c.decode(Device.self, forKey: .device), createdAt: try c.decode(String.self, forKey: .createdAt),
-                  kind: (try? c.decodeIfPresent(String.self, forKey: .kind)).flatMap(Kind.init(rawValue:)) ?? .comment)
+                  kind: (try? c.decodeIfPresent(String.self, forKey: .kind)).flatMap(Kind.init(rawValue:)) ?? .comment,
+                  sender: try c.decodeIfPresent(String.self, forKey: .sender))
     }
 }
 
