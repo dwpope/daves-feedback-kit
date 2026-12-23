@@ -10,8 +10,16 @@ struct KitOutboxTests {
     func outbox(_ net: StubNetwork, folder: URL, pass: String? = "p") -> KitOutbox {
         KitOutbox(folder: folder, client: KitClient(session: net.session, pass: { pass }))
     }
-    func queued(_ folder: URL) -> [String] {
+    func files(_ folder: URL) -> [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
+    }
+    /// Where comments with a sender wait.
+    func own(_ folder: URL) -> URL {
+        folder.deletingLastPathComponent().appending(path: folder.lastPathComponent + "-own")
+    }
+    /// Everything waiting, in either folder.
+    func queued(_ folder: URL) -> [String] {
+        (files(folder) + files(own(folder))).sorted()
     }
 
     @Test func enqueueWritesToDiskBeforeAnyNetworkAndSendsCommentThenScreenshot() async throws {
@@ -230,7 +238,7 @@ struct KitOutboxTests {
         net.queue(.status(status, body), .status(201, "{}"), .status(201, "{}"))
         let refusals = await box.flush()
         #expect(net.seen.map(\.path) == ["/api/comments/s1", "/api/comments/t1", "/api/comments/x1"])
-        #expect(refusals == [.init(sender: "sarah", kind: .signedOut)])
+        #expect(refusals == [.init(sender: "sarah", token: "sarahs", kind: .signedOut)])
         #expect(queued(dir) == ["s1", "s2"])
     }
 
@@ -244,7 +252,7 @@ struct KitOutboxTests {
         net.queue(.status(403, Self.noAccess), .status(503, "{}"), .status(503, "{}"))
         let refusals = await box.flush()
         #expect(net.seen.map(\.path) == ["/api/comments/s1", "/api/comments/t1", "/api/comments/x1"])
-        #expect(refusals == [.init(sender: "sarah", kind: .noAccess)])
+        #expect(refusals == [.init(sender: "sarah", token: "sarahs", kind: .noAccess)])
         #expect(queued(dir) == ["t1", "x1"])
     }
 
@@ -257,7 +265,7 @@ struct KitOutboxTests {
         net.queue(.status(403, Self.noAccess))
         let refusals = await box.flush()
         #expect(net.seen.count == 1)
-        #expect(refusals == [.init(sender: nil, kind: .signedOut)])
+        #expect(refusals == [.init(sender: nil, token: "shared", kind: .signedOut)])
         #expect(queued(dir) == ["x1", "x2"])
     }
 
@@ -280,12 +288,12 @@ struct KitOutboxTests {
         await box.save(comment("s1", at: 1, by: "sarah"), jpeg: Data([1]))
         await box.save(comment("s2", at: 2, by: "sarah"), jpeg: nil)
         net.queue(.status(201, "{}"), .status(401, "{}"))
-        #expect(await box.flush() == [.init(sender: "sarah", kind: .signedOut)])
+        #expect(await box.flush() == [.init(sender: "sarah", token: "sarahs", kind: .signedOut)])
         #expect(net.seen.count == 2)
         #expect(queued(dir) == ["s1", "s2"])
 
         net.queue(.status(201, "{}"), .status(403, Self.noAccess))
-        #expect(await box.flush() == [.init(sender: "sarah", kind: .noAccess)])
+        #expect(await box.flush() == [.init(sender: "sarah", token: "sarahs", kind: .noAccess)])
         #expect(net.seen.count == 4)
         #expect(queued(dir).isEmpty)
     }
@@ -343,7 +351,7 @@ struct KitOutboxTests {
             hold { #expect(await box.flush().isEmpty) }
         }
         net.queue(.status(401, "{}"), .status(401, "{}"))
-        #expect(await box.flush() == [.init(sender: "sarah", kind: .signedOut)])
+        #expect(await box.flush() == [.init(sender: "sarah", token: "sarahs", kind: .signedOut)])
         #expect(net.seen.count == 2)
     }
 
@@ -376,15 +384,91 @@ struct KitOutboxTests {
         #expect(queued(dir).isEmpty)
     }
 
-    @Test func withNoTokenClosureTheSenderIsIgnored() async {
+    @Test func withNoTokenClosureANamedCommentIsKeptAndTheSharedOnesGo() async {
         let net = StubNetwork()
         let dir = folder()
         let box = outbox(net, folder: dir)
-        await box.save(comment("s1", at: 1, by: "sarah"), jpeg: nil)
-        await box.save(comment("s2", at: 2, by: "sarah"), jpeg: nil)
-        net.queue(.status(403, Self.noAccess))
+        await box.save(comment("s1", at: 1, by: "sarah"), jpeg: Data([1]))
+        await box.save(comment("x1", at: 2, by: nil), jpeg: nil)
+        net.queue(.status(201, "{}"))
         #expect(await box.flush().isEmpty)
-        #expect(queued(dir) == ["s1", "s2"])
-        #expect(sent(net) == ["/api/comments/s1 Bearer p"])
+        #expect(sent(net) == ["/api/comments/x1 Bearer p"])
+        #expect(queued(dir) == ["s1"])
+    }
+
+    @Test(arguments: [403, 404])
+    func withNoTokenClosureSharedCommentsBehaveAs1_1(status: Int) async {
+        let net = StubNetwork()
+        let dir = folder()
+        let box = outbox(net, folder: dir)
+        await box.save(comment("x1", at: 1, by: nil), jpeg: nil)
+        await box.save(comment("x2", at: 2, by: nil), jpeg: nil)
+        net.queue(.status(status, Self.noAccess), .status(201, "{}"))
+        #expect(await box.flush().isEmpty)
+        // A 403 keeps everything and stops; a 404 drops that one and carries on.
+        #expect(queued(dir) == (status == 403 ? ["x1", "x2"] : []))
+        #expect(net.seen.count == (status == 403 ? 1 : 2))
+    }
+
+    @Test func aNamedCommentNeverAppearsInTheFolder1_1Reads() async {
+        let dir = folder()
+        let box = outbox(StubNetwork(), folder: dir, tokens: Tokens([:]))
+        await box.save(comment("s1", at: 2, by: "sarah"), jpeg: Data([1]))
+        await box.save(comment("x1", at: 3, by: nil), jpeg: nil)
+        await box.save(comment("t1", at: 1, by: "tom"), jpeg: nil)
+        #expect(files(dir) == ["x1"])
+        #expect(files(own(dir)) == ["s1", "t1"])
+        #expect(own(dir).deletingLastPathComponent().path == dir.deletingLastPathComponent().path)
+        #expect(own(dir).lastPathComponent == dir.lastPathComponent + "-own")
+        // Both folders, still oldest first.
+        #expect(await box.waiting().map(\.id) == ["t1", "s1", "x1"])
+    }
+
+    @Test func aSharedCommentTheAppIsNotOpenToIsKeptAndReported() async {
+        let net = StubNetwork()
+        let dir = folder()
+        let box = outbox(net, folder: dir, tokens: Tokens(["tom": "toms", nil: "shared"]))
+        await box.save(comment("x1", at: 1, by: nil), jpeg: nil)
+        await box.save(comment("x2", at: 2, by: nil), jpeg: nil)
+        await box.save(comment("t1", at: 3, by: "tom"), jpeg: nil)
+        net.queue(.status(404, "{}"), .status(201, "{}"))
+        #expect(await box.flush() == [.init(sender: nil, token: "shared", kind: .noAccess)])
+        #expect(net.seen.map(\.path) == ["/api/comments/x1", "/api/comments/t1"])
+        #expect(queued(dir) == ["x1", "x2"])
+    }
+
+    @Test(arguments: [(404, "tom"), (400, nil), (415, nil)] as [(Int, String?)])
+    func otherRefusedWordsAreStillDropped(status: Int, sender: String?) async {
+        let net = StubNetwork()
+        let dir = folder()
+        let box = outbox(net, folder: dir, tokens: Tokens(["tom": "toms", nil: "shared"]))
+        await box.save(comment("c1", at: 1, by: sender), jpeg: nil)
+        net.queue(.status(status, "{}"))
+        #expect(await box.flush().isEmpty)
+        #expect(queued(dir).isEmpty)
+    }
+
+    @Test func noAccessForAnOldTokenKeepsTheCommentsForTheNewOne() async {
+        let net = StubNetwork()
+        let dir = folder()
+        let tokens = Tokens(["sarah": "old"])
+        let box = outbox(net, folder: dir, tokens: tokens)
+        await box.save(comment("s1", at: 1, by: "sarah"), jpeg: nil)
+        net.whileInFlight = { _ in tokens["sarah"] = "new" }
+        net.queue(.status(403, Self.noAccess))
+        #expect(await box.flush() == [.init(sender: "sarah", token: "old", kind: .noAccess)])
+        #expect(queued(dir) == ["s1"])
+    }
+
+    @Test func noAccessAfterSigningOutStillRemovesTheirComments() async {
+        let net = StubNetwork()
+        let dir = folder()
+        let tokens = Tokens(["sarah": "sarahs"])
+        let box = outbox(net, folder: dir, tokens: tokens)
+        await box.save(comment("s1", at: 1, by: "sarah"), jpeg: nil)
+        net.whileInFlight = { _ in tokens["sarah"] = nil }
+        net.queue(.status(403, Self.noAccess))
+        #expect(await box.flush() == [.init(sender: "sarah", token: "sarahs", kind: .noAccess)])
+        #expect(queued(dir).isEmpty)
     }
 }

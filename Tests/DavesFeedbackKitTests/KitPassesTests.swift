@@ -37,6 +37,20 @@ struct KitPassesTests {
         #expect(passes.token(for: nil) == "shared")
     }
 
+    @Test func anAccountThatCannotBeReadGivesNoPassRatherThanTheSharedOne() {
+        let bytes = OwnStoreTests.LockableBytes()
+        let shared = MemorySharedStore()
+        shared.setPass("shared")
+        let passes = KitPasses(own: KeychainOwnStore(bytes: bytes), shared: shared, signInWithApple: true)
+        #expect(passes.current() == .init(token: "shared", sender: nil))
+        bytes.locked = true
+        #expect(passes.current() == nil)
+        #expect(passes.token(for: "sarah") == nil)
+        #expect(passes.token(for: nil) == "shared")
+        let off = KitPasses(own: KeychainOwnStore(bytes: bytes), shared: shared, signInWithApple: false)
+        #expect(off.current() == .init(token: "shared", sender: nil))
+    }
+
     @Test func aTokenIsOnlyEverItsOwnSenders() {
         let (own, shared) = stores()
         let passes = KitPasses(own: own, shared: shared, signInWithApple: true)

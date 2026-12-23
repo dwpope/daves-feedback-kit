@@ -13,7 +13,8 @@ public struct KeychainBox: Sendable {
     private let service: String
     private let accessGroup: String?
 
-    /// Nil means no access group attribute: iOS then uses the app's own, and so do tests on the Mac.
+    /// Nil means no access group attribute: reads and deletes then cover every group the app has, and an add goes
+    /// to whichever is listed first. That is only right for tests on the Mac; an app names its group.
     public init(service: String, accessGroup: String?) {
         self.service = service
         self.accessGroup = accessGroup
@@ -27,15 +28,19 @@ public struct KeychainBox: Sendable {
         return try copy(request) as? Data
     }
 
-    /// Updates in place, adds when missing, and deletes for nil.
-    public func write(_ data: Data?, account: String) {
-        guard let data else { SecItemDelete(query(account: account) as CFDictionary); return }
+    /// Updates in place, adds when missing, and deletes for nil. False when the Keychain would not.
+    @discardableResult
+    public func write(_ data: Data?, account: String) -> Bool {
+        guard let data else {
+            let status = SecItemDelete(query(account: account) as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
         let changes: [String: Any] = [kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock]
         let status = SecItemUpdate(query(account: account) as CFDictionary, changes as CFDictionary)
-        guard status == errSecItemNotFound else { return }
+        guard status == errSecItemNotFound else { return status == errSecSuccess }
         var request = query(account: account)
         request.merge(changes) { _, new in new }
-        SecItemAdd(request as CFDictionary, nil)
+        return SecItemAdd(request as CFDictionary, nil) == errSecSuccess
     }
 
     /// Every account with an item.

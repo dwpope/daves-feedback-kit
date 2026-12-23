@@ -20,17 +20,24 @@ public struct KitPasses: Sendable {
         self.signInWithApple = signInWithApple
     }
 
+    /// Nil when there is none, and when the app's own sign-in can't be read: someone may be signed in,
+    /// so the shared pass must not stand in.
     public func current() -> Pass? {
-        if let account { return Pass(token: account.token, sender: account.personId) }
+        do {
+            if let account = try account() { return Pass(token: account.token, sender: account.personId) }
+        } catch {
+            return nil
+        }
         return shared.pass().map { Pass(token: $0, sender: nil) }
     }
 
     /// The sign-in a comment by this sender may be sent with, and no other.
     public func token(for sender: String?) -> String? {
+        // The shared pass can pass to someone else while a comment waits, as in kit 1.1.
         guard let sender else { return shared.pass() }
-        guard let account, account.personId == sender else { return nil }
+        guard let account = try? account(), account.personId == sender else { return nil }
         return account.token
     }
 
-    private var account: KitAccount? { signInWithApple ? own.account() : nil }
+    private func account() throws -> KitAccount? { signInWithApple ? try own.account() : nil }
 }
