@@ -22,7 +22,6 @@ enum KitWords {
 
     // The three-finger screen
     static let comment = "Comment"
-    static let idea = "Idea"
     // Used with String(format:) through ideaFor(_:); a property can't share the method's name.
     static let ideaForFormat = "Idea for %@"
     /// The app's name when the app gives none.
@@ -31,6 +30,19 @@ enum KitWords {
     static let sent = "Sent, thanks"
     static let close = "Close"
     static let back = "Back"
+
+    // Ideas: what Dave may build
+    static let ideas = "Ideas"
+    static let workingOn = "Working on"
+    static let done = "Done"
+    static let suggest = "Suggest something"
+    static let vote = "Vote"
+    static let voted = "Voted"
+    static let ideasFailed = "I couldn't load the ideas. Check your connection and try again."
+    static let tryAgain = "Try again"
+    static let voteFailed = "I couldn't save that vote. Please try again."
+
+    static func votes(_ count: Int) -> String { count == 1 ? "1 vote" : "\(count) votes" }
 
     // Leaving with words typed
     static let notSentYet = "It hasn't been sent."

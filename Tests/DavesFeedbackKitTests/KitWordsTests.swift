@@ -25,7 +25,6 @@ struct KitWordsTests {
 
     @Test func threeFingerScreenWords() {
         #expect(KitWords.comment == "Comment")
-        #expect(KitWords.idea == "Idea")
         #expect(KitWords.ideaForFormat == "Idea for %@")
         #expect(KitWords.ideaFor("Aware") == "Idea for Aware")
         #expect(KitWords.thisApp == "this app")
@@ -33,6 +32,19 @@ struct KitWordsTests {
         #expect(KitWords.sent == "Sent, thanks")
         #expect(KitWords.close == "Close")
         #expect(KitWords.back == "Back")
+    }
+
+    @Test func ideasWords() {
+        #expect(KitWords.ideas == "Ideas")
+        #expect(KitWords.workingOn == "Working on")
+        #expect(KitWords.done == "Done")
+        #expect(KitWords.suggest == "Suggest something")
+        #expect(KitWords.vote == "Vote")
+        #expect(KitWords.voted == "Voted")
+        #expect(KitWords.votes(0) == "0 votes" && KitWords.votes(1) == "1 vote" && KitWords.votes(12) == "12 votes")
+        #expect(KitWords.ideasFailed == "I couldn't load the ideas. Check your connection and try again.")
+        #expect(KitWords.tryAgain == "Try again")
+        #expect(KitWords.voteFailed == "I couldn't save that vote. Please try again.")
     }
 
     @Test func voiceOverActionIsComment() {

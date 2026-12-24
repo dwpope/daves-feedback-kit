@@ -388,6 +388,41 @@ actor KitSession {
         return .asked(by: date ?? Date(timeIntervalSinceNow: 14 * 86_400))
     }
 
+    // MARK: Ideas
+
+    /// The app's backlog, or nil when it couldn't be had.
+    func ideas() async -> KitIdeas? {
+        guard let pass = usablePass() else { return nil }
+        do {
+            return try await client.fetchIdeas(siteId: siteId, token: pass.token)
+        } catch {
+            await lookAgain(after: error)
+            return nil
+        }
+    }
+
+    /// `showing` is what the guest saw as they tapped: a vote never goes under anyone else's sign-in than that.
+    func vote(_ on: Bool, idea: String, showing: KitAccess?) async -> VoteResult {
+        guard let pass = usablePass(), access() == showing else { return .failed }
+        do {
+            return .saved(try await client.setVote(on, idea: idea, token: pass.token))
+        } catch KitError.rejected(status: 404), KitError.rejected(status: 409) {
+            return .moved
+        } catch {
+            await lookAgain(after: error)
+            return .failed
+        }
+    }
+
+    /// A refusal here ends no sign-in by itself: a service older than kit 1.4 refuses everyone. What it says about the
+    /// card decides, as at launch.
+    private func lookAgain(after error: any Error) async {
+        switch error {
+        case KitError.needsJoin, KitError.noAccess, KitError.blocked: await check()
+        default: break
+        }
+    }
+
     // MARK: What was left waiting
 
     /// Tells the service of sign-outs, then asks about deletions and gives the receipts of those that are done. They are

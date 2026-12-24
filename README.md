@@ -6,9 +6,13 @@ It also gives testers a welcome card the first time they open the app, and a thr
 
 ## The three-finger screen
 
-A three-finger touch shrinks the app's screen into a framed picture with two buttons, Comment and Idea. Tapping the picture starts a comment pinned to that spot; Comment does the same without a pin; Idea sends a wish to Dave, and it reaches him as a comment marked Idea. The picture is always sent, and "Sent, thanks" shows after Send.
+A three-finger touch shrinks the app's screen into a framed picture with two buttons, Comment and Ideas. Tapping the picture starts a comment pinned to that spot; Comment does the same without a pin. The picture is always sent, and "Sent, thanks" shows after Send.
 
 Another three-finger tap, or ✕, grows the picture back into the app. If something is typed, it asks before discarding it.
+
+Ideas lists the app's backlog: what guests can vote for (or take their vote back from), what Dave is working on, and what's done. It shows no names. "Suggest something" sends a wish to Dave, which reaches him as a comment marked Idea; only he adds it to the list. With nothing in the backlog, Ideas goes straight to suggesting.
+
+The list needs kit 1.4.0 and a Dave's Feedback service that lets the kit read a backlog and vote, so deploy the service first. With an older service the list says it couldn't load, and suggesting still works. An app that moves to 1.4.0 must say in its privacy text that votes are sent to Dave.
 
 Kit 1.1 needs the Dave's Feedback service with database migration 0010; without it, ideas arrive as plain comments.
 
@@ -36,9 +40,9 @@ It needs three things:
 
 1. The Sign in with Apple capability on the app's target. Turn the setting on only once the app has it, because without it Apple's button always fails.
 2. Kit 1.3.0 or later, and the Dave's Feedback service with migration 0012.
-3. An app privacy text that mentions names. Dave sees the guest's name and what they send. The kit asks Apple for the name only, never the email address.
+3. An app privacy text that mentions names. Dave sees the guest's name, their votes and what they send. The kit asks Apple for the name only, never the email address.
 
-The sign-in stays in the app's own Keychain, not in the shared group. Anyone already signed in through Dave's Feedback carries on as before and never sees the button, unless Dave hasn't opened the app to them. "Signed in as …", under Comment and Idea, has Sign out and Delete my account.
+The sign-in stays in the app's own Keychain, not in the shared group. Anyone already signed in through Dave's Feedback carries on as before and never sees the button, unless Dave hasn't opened the app to them. "Signed in as …", under Comment and Ideas, has Sign out and Delete my account.
 
 ## Setup steps
 

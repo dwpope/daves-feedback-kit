@@ -185,6 +185,20 @@ public struct KitClient: Sendable {
                               body: jpeg, contentType: "image/jpeg")
     }
 
+    // MARK: Ideas
+
+    /// The backlog this app uses. Votes marked as theirs are those of the sign-in's person.
+    func fetchIdeas(siteId: String, token: String) async throws -> KitIdeas {
+        try read(KitIdeas.self, from: await perform("GET", "api/sites/\(siteId)/backlog", token: signedIn(token)))
+    }
+
+    /// Votes, or takes the vote back. Doing either twice changes nothing.
+    func setVote(_ on: Bool, idea: String, token: String) async throws -> KitIdea {
+        struct Answer: Decodable { let idea: KitIdea }
+        let data = try await perform(on ? "PUT" : "DELETE", "api/ideas/\(idea)/vote", token: signedIn(token))
+        return try read(Answer.self, from: data).idea
+    }
+
     // MARK: Sign in with Apple
 
     private struct KindAnswer: Decodable { let kind: String }

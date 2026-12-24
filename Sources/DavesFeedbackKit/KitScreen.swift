@@ -3,8 +3,9 @@ import AuthenticationServices
 import SwiftUI
 import UIKit
 
-/// The three-finger screen: the app's screen steps back into a framed picture, with Comment and Idea below it.
-/// Comment points at something on the picture; Idea is a wish for the app. The picture always goes with it.
+/// The three-finger screen: the app's screen steps back into a framed picture, with Comment and Ideas below it.
+/// Comment points at something on the picture. Ideas lists what Dave may build, to vote on, and a guest can suggest
+/// something there. The picture always goes with what they write.
 struct KitScreen: View {
     let image: UIImage
     /// Where in the window the picture was taken from, so its first frame sits exactly there.
@@ -116,8 +117,7 @@ struct KitScreen: View {
                     .allowsHitTesting(framed)
                     .accessibilityHidden(!framed)
                     .zIndex(2)
-                    // Refused while writing: at the largest text, why and the words both need the picture's room.
-                    .layoutPriority(!sideBySide && state.panel == .writing && state.isRefused ? 1 : 0)
+                    .layoutPriority(needsRoom ? 1 : 0)
             }
         }
         .padding(.top, 8)
@@ -155,6 +155,7 @@ struct KitScreen: View {
                 letGoOfApple()
             }
         }
+        .task(id: state.ideasToLoad) { await loadIdeas() }
         .onChange(of: accessNews.count) { Task { await checkAccess() } }
         .task(id: framed) {
             guard framed, !opened else { return }
@@ -190,6 +191,12 @@ struct KitScreen: View {
         .onChange(of: state.problem) { _, problem in
             if let problem { announce(problem) }
         }
+    }
+
+    /// Refused while writing: at the largest text, why and the words both need the picture's room. The ideas need it too,
+    /// and keep some for the picture themselves.
+    private var needsRoom: Bool {
+        !sideBySide && (state.panel == .ideas || state.panel == .writing && state.isRefused)
     }
 
     // MARK: Leaving
@@ -244,7 +251,7 @@ struct KitScreen: View {
     }
 
     /// Once the picture's space is known it shows, covering the app exactly. Once the pass has been checked too
-    /// (so what goes below it, Comment and Idea or the join panel, is settled), everything steps back together.
+    /// (so what goes below it, Comment and Ideas or the join panel, is settled), everything steps back together.
     private func stepBack() {
         guard area.width > 0 else { return }
         if !ready { ready = true }
@@ -391,7 +398,7 @@ struct KitScreen: View {
         }
     }
 
-    /// Under Comment and Idea. White, not blue: it sits on the glow, which can be any colour.
+    /// Under Comment and Ideas. White, not blue: it sits on the glow, which can be any colour.
     private func signedIn(as name: String?) -> some View {
         VStack(spacing: 4) {
             if state.work != nil {
@@ -577,6 +584,12 @@ struct KitScreen: View {
                 }
             }
             .padding(.bottom, 12)
+        case .ideas:
+            panel {
+                KitIdeasPanel(ideas: state.ideas, voting: state.voting, problem: state.problem,
+                              listHeight: sideBySide ? .infinity : size.height * 0.4,
+                              vote: vote, tryAgain: { state.loadIdeasAgain() }, suggest: { change { $0.suggest() } })
+            }
         case .writing:
             panel { compose }
         }
@@ -584,8 +597,8 @@ struct KitScreen: View {
 
     private var choices: some View {
         HStack(spacing: 28) {
-            choice(KitWords.comment, symbol: "bubble.left.fill", prominent: true) { start(.comment) }
-            choice(KitWords.idea, symbol: "lightbulb.fill", prominent: false) { start(.idea) }
+            choice(KitWords.comment, symbol: "bubble.left.fill", prominent: true) { state.choose(.comment) }
+            choice(KitWords.ideas, symbol: "lightbulb.fill", prominent: false) { change { $0.openIdeas() } }
         }
         .frame(maxWidth: .infinity)
     }
@@ -604,10 +617,6 @@ struct KitScreen: View {
             }
         }
         .buttonStyle(.plain)
-    }
-
-    private func start(_ kind: KitComment.Kind) {
-        state.choose(kind)
     }
 
     private func panel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -663,6 +672,34 @@ struct KitScreen: View {
         }
     }
 
+    // MARK: Ideas
+
+    /// Cancelled when they leave the list; a cancelled answer isn't one.
+    private func loadIdeas() async {
+        guard let load = state.ideasToLoad else { return }
+        let ideas = await session.ideas()
+        let now = await session.access()  // a refusal can have ended their sign-in
+        guard !Task.isCancelled else { return }
+        change {
+            $0.accessChanged(now)
+            $0.ideasLoaded(ideas, for: load)
+        }
+    }
+
+    /// Carries on if they leave the list, or the screen, meanwhile.
+    private func vote(_ id: String) {
+        let showing = state.access
+        guard let ticket = state.startVote(id) else { return }
+        Task {
+            let result = await session.vote(ticket.on, idea: id, showing: showing)
+            let now = await session.access()
+            change {
+                $0.accessChanged(now)
+                $0.voteFinished(result, ticket: ticket)
+            }
+        }
+    }
+
     // MARK: Sending
 
     private func sendNow() async {
@@ -704,7 +741,9 @@ final class AccessNews {
 }
 
 /// As tall as its content. Where there is less room than that (the largest text), it scrolls.
-private struct FitOrScroll<Content: View>: View {
+struct FitOrScroll<Content: View>: View {
+    /// However much there is, no taller than this.
+    var limit = CGFloat.infinity
     @ViewBuilder let content: Content
     @State private var height: CGFloat = 0
 
@@ -715,7 +754,7 @@ private struct FitOrScroll<Content: View>: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: height)
+        .frame(maxHeight: min(height, limit))
     }
 }
 

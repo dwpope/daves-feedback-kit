@@ -14,10 +14,15 @@ enum SendOutcome: Sendable {
     case refused
 }
 
-/// What the three-finger screen is doing: choosing Comment or Idea, then writing one, or joining first.
+/// What the three-finger screen is doing: choosing Comment or Ideas, reading the ideas, writing, or joining first.
 /// The words and the pin are kept going back and forth, so nothing typed is lost by a change of mind or by a join.
 struct KitScreenState: Equatable, Sendable {
-    enum Step: Equatable, Sendable { case choosing, writing(KitComment.Kind) }
+    enum Step: Equatable, Sendable { case choosing, ideas, writing(KitComment.Kind) }
+
+    enum IdeasList: Equatable, Sendable { case loading, loaded(KitIdeas), failed }
+
+    /// A vote on its way. `load` is the list it was made from.
+    struct VoteTicket: Equatable, Sendable { let idea: String, on: Bool, load: Int }
 
     /// What the guest is told above the words they are writing.
     enum Note: Equatable, Sendable { case none, needsJoin, cantYet, notSaved }
@@ -47,6 +52,12 @@ struct KitScreenState: Equatable, Sendable {
     private var writer: Writer?
     /// Counts the times Apple was asked, so an old wait never ends a newer one.
     private(set) var asks = 0
+    private(set) var ideas = IdeasList.loading
+    /// The ideas whose vote is on its way.
+    private(set) var voting: Set<String> = []
+    /// Counts the times the ideas were wanted, so an old answer never replaces a newer one.
+    private var ideasLoad = 0
+    private var wantsIdeas = false
 
     init(signInWithApple: Bool = false) { self.signInWithApple = signInWithApple }
 
@@ -82,10 +93,77 @@ struct KitScreenState: Equatable, Sendable {
     /// Not while an account is being deleted: the comment would go with it.
     var canChoose: Bool { work == nil }
 
-    /// Back to the two choices; the words and the pin stay.
+    /// Back to the ideas, if that is where they came from, or to the two choices. The words and the pin stay.
     mutating func back() {
-        step = .choosing
+        if step == .ideas { problem = nil }
+        step = step == .writing(.idea) && hasIdeasToShow ? .ideas : .choosing
         note = .none
+    }
+
+    // MARK: Ideas
+
+    mutating func openIdeas() {
+        guard canChoose else { return }
+        step = .ideas
+        note = .none
+        loadIdeasAgain()
+    }
+
+    mutating func loadIdeasAgain() {
+        problem = nil
+        wantIdeas()
+        ideas = .loading
+    }
+
+    /// Whatever is showing stays until the answer comes.
+    private mutating func wantIdeas() {
+        ideasLoad += 1
+        wantsIdeas = step == .ideas
+        voting = []
+    }
+
+    /// A number for `ideasLoaded` when the list should be fetched now, or nil.
+    var ideasToLoad: Int? { wantsIdeas && panel == .ideas ? ideasLoad : nil }
+
+    /// Nil when they couldn't be had. With none yet, there is only something to suggest.
+    mutating func ideasLoaded(_ list: KitIdeas?, for load: Int) {
+        guard load == ideasToLoad else { return }
+        wantsIdeas = false
+        ideas = list.map(IdeasList.loaded) ?? .failed
+        if list?.isEmpty == true { suggest() }
+    }
+
+    /// Suggest something: a comment marked as an idea, which only Dave puts in the list.
+    mutating func suggest() { choose(.idea) }
+
+    private var hasIdeasToShow: Bool {
+        switch ideas {
+        case .loading: false
+        case .loaded(let list): !list.isEmpty
+        case .failed: true
+        }
+    }
+
+    /// Votes, or takes their vote back. Nil when that can't be done now.
+    mutating func startVote(_ id: String) -> VoteTicket? {
+        guard panel == .ideas, case .loaded(let list) = ideas, !voting.contains(id),
+              let idea = list.asked.first(where: { $0.id == id }) else { return nil }
+        problem = nil
+        voting.insert(id)
+        return VoteTicket(idea: id, on: !idea.iVoted, load: ideasLoad)
+    }
+
+    mutating func voteFinished(_ result: VoteResult, ticket: VoteTicket) {
+        guard ticket.load == ideasLoad, case .loaded(var list) = ideas else { return }
+        voting.remove(ticket.idea)
+        switch result {
+        case .saved(let idea):
+            guard let at = list.asked.firstIndex(where: { $0.id == idea.id }) else { return }
+            list.asked[at] = idea
+            ideas = .loaded(list)
+        case .moved: wantIdeas()
+        case .failed: if step == .ideas { problem = KitWords.voteFailed }
+        }
     }
 
     /// Drops or moves the pin. Tapping the picture before choosing starts a comment there.
@@ -151,7 +229,12 @@ struct KitScreenState: Equatable, Sendable {
     /// before its answer; whatever finishes brings what is true by then.
     mutating func accessChanged(_ now: KitAccess) {
         if signInWithApple, sending || work != nil { return }
-        if access != now { problem = nil }
+        if access != now {
+            problem = nil
+            // Which votes are theirs depends on who they are.
+            wantIdeas()
+            ideas = .loading
+        }
         access = now
         if case .ready = now, note == .needsJoin { note = .none }
     }
@@ -228,7 +311,7 @@ struct KitScreenState: Equatable, Sendable {
         /// Not known yet.
         case waiting
         /// Refused while writing stays here, so the words stay in view.
-        case choosing, writing
+        case choosing, ideas, writing
         case join(apple: Bool)
         case refused
         case deletionAsked(by: Date)
@@ -238,11 +321,18 @@ struct KitScreenState: Equatable, Sendable {
         if let deletesBy { return .deletionAsked(by: deletesBy) }
         switch accessForWords {
         case .join(let apple): return .join(apple: apple)
-        case .refused: return step == .choosing ? .refused : .writing
-        case .ready: return step == .choosing ? .choosing : .writing
-        case nil: return step == .choosing ? .waiting : .writing
+        case .refused: return isWriting ? .writing : .refused
+        case .ready:
+            return switch step {
+            case .choosing: .choosing
+            case .ideas: .ideas
+            case .writing: .writing
+            }
+        case nil: return isWriting ? .writing : .waiting
         }
     }
+
+    private var isWriting: Bool { if case .writing = step { true } else { false } }
 
     /// Said aloud when Apple's panel takes the place of a draft: what the panel says. A problem is said by itself.
     var saidOverADraft: String? {
@@ -255,19 +345,19 @@ struct KitScreenState: Equatable, Sendable {
         return name
     }
 
-    /// ‹, back to Comment and Idea. Someone refused has nothing to go back to.
-    var showsBack: Bool { panel == .writing && !isRefused }
+    /// ‹, one step back. Someone refused has nothing to go back to.
+    var showsBack: Bool { panel == .ideas || panel == .writing && !isRefused }
 
     var takesTaps: Bool {
         guard case .ready = accessForWords, work == nil, deletesBy == nil else { return false }
-        return step != .writing(.idea)
+        return step != .ideas && step != .writing(.idea)
     }
 
     /// With nothing to point at it on, the picture steps back.
     var dimsPicture: Bool {
         switch panel {
         case .join, .refused, .deletionAsked: true
-        case .waiting, .choosing, .writing: isRefused
+        case .waiting, .choosing, .ideas, .writing: isRefused
         }
     }
 
@@ -277,7 +367,8 @@ struct KitScreenState: Equatable, Sendable {
     }
 
     func title(appName: String) -> String? {
-        step == .writing(.idea) && !hidesTopWords ? KitWords.ideaFor(appName) : nil
+        if panel == .ideas { return KitWords.ideas }
+        return step == .writing(.idea) && !hidesTopWords ? KitWords.ideaFor(appName) : nil
     }
 
     var showsPointHint: Bool { step == .writing(.comment) && !hidesTopWords && !isRefused }
