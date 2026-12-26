@@ -115,10 +115,10 @@ struct KitScreenState: Equatable, Sendable {
         ideas = .loading
     }
 
-    /// Whatever is showing stays until the answer comes.
+    /// Whatever is showing stays until the answer comes. Asked for only while the list is on the screen.
     private mutating func wantIdeas() {
         ideasLoad += 1
-        wantsIdeas = step == .ideas
+        wantsIdeas = true
         voting = []
     }
 

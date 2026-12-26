@@ -132,6 +132,15 @@ struct KitIdeasStateTests {
         #expect(s.ideas == .loaded(Self.list) && s.ideasToLoad != nil && s.voting.isEmpty && s.problem == nil)
     }
 
+    @Test func anIdeaMovedWhileTheyWriteLoadsTheListOnceTheyAreBack() throws {
+        var s = try Self.showing()
+        let ticket = try Self.vote("i1", &s)
+        s.suggest(); s.voteFinished(.moved, ticket: ticket)
+        #expect(s.ideasToLoad == nil)
+        s.back()
+        #expect(s.step == .ideas && s.ideasToLoad != nil)
+    }
+
     @Test func aVoteThatDidNotGoSaysSoUntilTheNextOne() throws {
         var s = try Self.showing()
         let first = try Self.vote("i1", &s)
