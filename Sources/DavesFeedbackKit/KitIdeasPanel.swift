@@ -13,6 +13,8 @@ struct KitIdeasPanel: View {
     let tryAgain: () -> Void
     let suggest: () -> Void
 
+    private static let fade: CGFloat = 16
+
     var body: some View {
         switch ideas {
         case .loading:
@@ -35,7 +37,16 @@ struct KitIdeasPanel: View {
                     group(KitWords.workingOn, list.working)
                     group(KitWords.done, list.done)
                 }
+                .padding(.bottom, Self.fade)
             }
+            // It fades out at the bottom, so a list cut off there reads as one that carries on.
+            .mask {
+                VStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: Self.fade)
+                }
+            }
+            .scrollIndicatorsFlash(onAppear: true)
             if let problem {
                 Text(problem).font(.subheadline).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
             }
@@ -45,7 +56,7 @@ struct KitIdeasPanel: View {
 
     private var suggestButton: some View {
         Button(action: suggest) {
-            Text(KitWords.suggest).bold().multilineTextAlignment(.center).frame(maxWidth: .infinity)
+            Text(KitWords.suggest).bold().multilineTextAlignment(.center).minimumScaleFactor(0.5).frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
         .buttonBorderShape(.capsule)
