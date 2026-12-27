@@ -487,8 +487,8 @@ struct KitScreen: View {
             Spacer(minLength: 0)
             if let title = state.title(appName: appName) {
                 Text(title).font(.headline).lineLimit(1).foregroundStyle(.white)
-            } else if state.showsPointHint {
-                Text(KitWords.pointHint).font(.subheadline).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+            } else if let hint = state.tapHint {
+                Text(hint).font(.subheadline).foregroundStyle(.white.opacity(0.85)).lineLimit(1).minimumScaleFactor(0.3)
             }
             Spacer(minLength: 0)
             if writing {

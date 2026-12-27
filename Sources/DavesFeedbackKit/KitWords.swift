@@ -26,6 +26,8 @@ enum KitWords {
     static let ideaForFormat = "Idea for %@"
     /// The app's name when the app gives none.
     static let thisApp = "this app"
+    /// While choosing. Tapping the picture starts a comment there.
+    static let pictureHint = "Tap the picture to comment"
     static let pointHint = "Tap to point at something"
     static let sent = "Sent, thanks"
     static let close = "Close"

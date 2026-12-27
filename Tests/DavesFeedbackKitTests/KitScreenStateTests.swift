@@ -265,7 +265,7 @@ struct KitScreenStateTests {
     }
 
     private static func isHeldForAJoin(_ s: KitScreenState) -> Bool {
-        s.panel == .join(apple: true) && !s.canSend && !s.takesTaps && !s.showsBack && !s.showsPointHint
+        s.panel == .join(apple: true) && !s.canSend && !s.takesTaps && !s.showsBack && s.tapHint == nil
             && s.text == "Too bright" && s.pinToSend == .init(x: 0.2, y: 0.3) && s.leaving == .ask
     }
 
@@ -406,10 +406,28 @@ struct KitScreenStateTests {
 
     @Test func theTopBarSaysNothingAboutPointingWhenThePictureTakesNoTaps() {
         var s = Self.apple(); s.choose(.comment)
-        #expect(s.showsPointHint)
+        #expect(s.tapHint == KitWords.pointHint)
         s.accessChanged(.join(apple: true))
-        #expect(!s.showsPointHint && !s.showsBack)
+        #expect(s.tapHint == nil && !s.showsBack)
         var idea = Self.apple(); idea.choose(.idea); idea.accessChanged(.join(apple: true))
         #expect(idea.title(appName: "Aware") == nil)
+    }
+
+    @Test func whileChoosingTheTopBarSaysThePictureCanBeTapped() {
+        var s = Self.apple()
+        #expect(s.panel == .choosing && s.takesTaps && s.tapHint == KitWords.pictureHint)
+        s.tap(at: .init(x: 0.5, y: 0.5))
+        #expect(s.step == .writing(.comment) && s.tapHint == KitWords.pointHint)
+        s.back()
+        #expect(s.tapHint == KitWords.pictureHint)
+        s.openIdeas()
+        #expect(s.tapHint == nil)
+    }
+
+    @Test(arguments: [KitAccess.join(apple: true), .refused])
+    func thereIsNoHintWhenThePictureTakesNoTaps(access: KitAccess) {
+        let s = Self.apple(access)
+        #expect(!s.takesTaps && s.tapHint == nil)
+        #expect(KitScreenState(signInWithApple: true).tapHint == nil)
     }
 }

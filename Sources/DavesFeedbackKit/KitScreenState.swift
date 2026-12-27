@@ -371,7 +371,11 @@ struct KitScreenState: Equatable, Sendable {
         return step == .writing(.idea) && !hidesTopWords ? KitWords.ideaFor(appName) : nil
     }
 
-    var showsPointHint: Bool { step == .writing(.comment) && !hidesTopWords && !isRefused }
+    /// What a tap on the picture does, said in the top bar.
+    var tapHint: String? {
+        if panel == .choosing { return takesTaps ? KitWords.pictureHint : nil }
+        return step == .writing(.comment) && !hidesTopWords && !isRefused ? KitWords.pointHint : nil
+    }
 
     /// The Apple and deletion panels take over the screen; the words wait behind them.
     private var hidesTopWords: Bool { deletesBy != nil || accessForWords == .join(apple: true) }

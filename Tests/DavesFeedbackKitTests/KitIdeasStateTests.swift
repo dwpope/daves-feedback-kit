@@ -29,7 +29,7 @@ struct KitIdeasStateTests {
     @Test func openingIdeasLoadsThem() throws {
         var (s, load) = try Self.open()
         #expect(s.step == .ideas && s.panel == .ideas && s.ideas == .loading && s.title(appName: "Aware") == "Ideas")
-        #expect(s.showsBack && !s.takesTaps && !s.canSend && !s.showsPointHint && s.leaving == .close)
+        #expect(s.showsBack && !s.takesTaps && !s.canSend && s.tapHint == nil && s.leaving == .close)
         s.ideasLoaded(Self.list, for: load)
         #expect(s.ideas == .loaded(Self.list) && s.ideasToLoad == nil && s.step == .ideas)
     }
